@@ -9,6 +9,7 @@ from httpx import Response
 from sec_recon_agent.mcp_server.errors import (
     MalformedOsvPayloadError,
     OsvConnectionError,
+    OsvRateLimitError,
     OsvRequestError,
     OsvServerError,
 )
@@ -217,6 +218,35 @@ async def test_truncates_when_over_cap() -> None:
     assert result.truncated is True
 
 
+@pytest.mark.parametrize("token", ["CAISBQ", "x"])
+@respx.mock
+async def test_next_page_token_means_truncated(token: str) -> None:
+    # OSV pages long answers: a token says there are advisories this single
+    # request did not return, however few came back on this page.
+    respx.post(OSV_API_URL).mock(
+        return_value=Response(
+            200, json={"vulns": [_vuln("GHSA-h4m5-qpfp-3wcw")], "next_page_token": token}
+        ),
+    )
+
+    result = await osv_lookup("numpy", "PyPI", "1.21.0")
+
+    assert len(result.vulnerabilities) == 1
+    assert result.truncated is True
+
+
+@pytest.mark.parametrize("payload", [{"next_page_token": ""}, {"next_page_token": None}, {}])
+@respx.mock
+async def test_no_next_page_token_is_not_truncated(payload: dict[str, Any]) -> None:
+    respx.post(OSV_API_URL).mock(
+        return_value=Response(200, json={"vulns": [_vuln("GHSA-h4m5-qpfp-3wcw")], **payload}),
+    )
+
+    result = await osv_lookup("numpy", "PyPI", "1.21.0")
+
+    assert result.truncated is False
+
+
 @respx.mock
 async def test_vulns_not_a_list_raises() -> None:
     respx.post(OSV_API_URL).mock(return_value=Response(200, json={"vulns": "nope"}))
@@ -241,6 +271,30 @@ async def test_4xx_raises_without_retry() -> None:
         await osv_lookup("numpy", "PyPI", "1.21.0")
 
     assert route.call_count == 1  # 4xx is not retried
+
+
+@respx.mock
+async def test_429_raises_the_rate_limit_error_without_retry() -> None:
+    # A rate limit says OSV is not serving, not that this package is bad:
+    # the SBOM gate's outage breaker tells the two apart by this type.
+    route = respx.post(OSV_API_URL).mock(return_value=Response(429, content=b"slow down"))
+
+    with pytest.raises(OsvRateLimitError, match=r"^OSV returned HTTP 429$") as caught:
+        await osv_lookup("numpy", "PyPI", "1.21.0")
+
+    assert isinstance(caught.value, OsvRequestError)  # existing handlers still match
+    assert route.call_count == 1
+
+
+@pytest.mark.parametrize("status", [400, 403, 404, 407])
+@respx.mock
+async def test_other_4xx_is_not_a_rate_limit(status: int) -> None:
+    respx.post(OSV_API_URL).mock(return_value=Response(status, content=b"no"))
+
+    with pytest.raises(OsvRequestError) as caught:
+        await osv_lookup("numpy", "PyPI", "1.21.0")
+
+    assert not isinstance(caught.value, OsvRateLimitError)
 
 
 @respx.mock

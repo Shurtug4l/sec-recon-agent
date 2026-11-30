@@ -11,7 +11,39 @@ inputs:
   sbom-path:
     description: >-
       Path to the SBOM to scan (CycloneDX 1.x JSON, SPDX 2.x JSON, or
-      requirements.txt), relative to the workspace.
+      requirements.txt), relative to the workspace. Read as a path even
+      when spelled like an option; only a lone "-" means standard input.
+      The gate reads up to 10,000 deduplicated components, nested
+      CycloneDX components included, and exits 2 above that: it never
+      scans a prefix. It also exits 2 when the document listed anything
+      (components, rejected entries, set-aside nodes) and nothing could be
+      scanned, for example an image SBOM made only of deb, apk or rpm
+      packages, or a document holding only its root. The only input that
+      passes with nothing scanned is a CycloneDX or SPDX document that
+      lists nothing at all; a requirements.txt with no requirement line
+      exits 2. The document root (CycloneDX metadata.component, the one
+      SPDX package the document describes) is the project under
+      examination: always set aside and counted, never looked up, whatever
+      purl or version it carries. An SPDX document that describes several
+      elements, or whose described id is carried by more than one package,
+      has no root: a described package stays a component unless it has no
+      version and no purl the gate looks up, or its purpose sets it aside
+      as below. Other nodes that are not dependencies are set
+      aside and counted too: a CycloneDX file or operating-system node, an
+      application node without a version, an SPDX package whose purpose is
+      FILE, OPERATING-SYSTEM or CONTAINER, and an SPDX APPLICATION package
+      without a version; one of these stays a component only when it
+      carries a purl in an ecosystem the gate looks up (pypi, npm, golang,
+      maven, cargo, nuget, gem). An entry that is not an object or has no
+      name is counted as rejected. A document carrying
+      both CycloneDX and SPDX markers exits 2. In a requirements.txt only
+      `name==version` pins are scanned; any other specifier is skipped as
+      no_version. Lines that may hide dependencies (-r, -e with any target
+      including "-e .", URLs, paths) are counted as rejected; lines made
+      only of index and binary options or -c constraints are ignored.
+      `uv export` writes "-e ." for the project itself: export with
+      `uv export --no-emit-project` to avoid that gap (in a uv workspace,
+      `--no-emit-workspace`).
     required: true
   fail-on:
     description: >-
@@ -21,8 +53,14 @@ inputs:
     default: "act"
   strict:
     description: >-
-      Fail the gate on enrichment coverage gaps (feed errors), not only on
-      findings.
+      Also fail the gate (exit 1) on any coverage gap: a component that was
+      not scanned (no version, no ecosystem, unsupported ecosystem, a purl
+      that names no OSV package, a failed OSV lookup), an SBOM entry the
+      parser rejected, a component whose advisory list OSV truncated, or a
+      finding whose EPSS or exploit feed errored. Without it a partially
+      scanned SBOM passes: gaps are named in the summary line and the
+      report but do not change the exit code. Must be true or false, in
+      any letter case; any other value stops the step with exit 2.
     required: false
     default: "false"
   artifact-uri:
@@ -56,7 +94,18 @@ outputs:
     description: "pass or fail (the policy verdict; infra failures fail the step directly)."
     value: ${{ steps.gate.outputs.verdict }}
   exit-code:
-    description: "Raw gate exit code: 0 pass, 1 policy fail, 2 infrastructure failure."
+    description: >-
+      Gate exit code. 0: passed. 1: policy failure (a finding at or above
+      fail-on, or a coverage gap under strict). 2: the gate could not run
+      (unreadable or unusable SBOM, more than 10,000 components, a document
+      that listed something of which nothing was eligible for a lookup,
+      OSV refusing every lookup per package, KEV catalog unreachable, OSV
+      unreachable: 20 availability failures in a row, or every lookup
+      failed and at least one for availability reasons, an invalid strict
+      input, or an unexpected error). Always one of 0, 1, 2: a 0 or 1 that left
+      no report file, and any other code the CLI process ends with (a kill
+      signal, a missing binary), are reported as 2, because the gate
+      reached no verdict.
     value: ${{ steps.gate.outputs.exit-code }}
   report-path:
     description: "Path to the full GateReport JSON."
@@ -74,9 +123,9 @@ runs:
   using: "composite"
   steps:
     - name: Install uv
-      # Exact pin: setup-uv has published no floating major alias since v8
-      # (v7 was the last major with one); Dependabot keeps it current.
-      uses: astral-sh/setup-uv@v10.4.0
+      # Pinned to a commit SHA: a tag can be moved, and this step runs in
+      # every consumer's CI. Dependabot bumps the SHA and the version comment.
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       with:
         # No cache: the cache-dependency-glob would have to resolve inside
         # the consumer's workspace, where this action's uv.lock does not
@@ -120,14 +169,42 @@ runs:
         set +e
         out="$RUNNER_TEMP/sec-recon-gate"
         mkdir -p "$out"
-        args=("$SBOM_PATH" --fail-on "$FAIL_ON"
+        # A second use of the action in one job must not find the first
+        # run's files: the check below reads "report present" as "the gate
+        # reached a verdict".
+        rm -f "$out/gate-report.json" "$out/gate.sarif" "$out/gate.vex.json"
+        # YAML `strict: True` arrives here as "True". Anything that is
+        # neither true nor false stops the step: a job that asked for strict
+        # must not run without it on a guessed reading of the input.
+        strict="$(printf '%s' "$STRICT" | tr '[:upper:]' '[:lower:]')"
+        if [ "$strict" != "true" ] && [ "$strict" != "false" ]; then
+          echo "sec-recon-gate: the strict input must be true or false" >&2
+          { echo "exit-code=2"; echo "verdict=fail"; } >> "$GITHUB_OUTPUT"
+          exit 2
+        fi
+        args=(--fail-on "$FAIL_ON"
               --report "$out/gate-report.json"
               --sarif "$out/gate.sarif"
               --openvex "$out/gate.vex.json")
-        if [ "$STRICT" = "true" ]; then args+=(--strict); fi
+        if [ "$strict" = "true" ]; then args+=(--strict); fi
         if [ -n "$ARTIFACT_URI" ]; then args+=(--artifact-uri "$ARTIFACT_URI"); fi
+        # `--` ends the options, and the path comes last: it is read as a
+        # path even when spelled like an option (`sbom-path: --help` would
+        # otherwise print the help and exit 0).
+        args+=(-- "$SBOM_PATH")
         "$RUNNER_TEMP/sec-recon-gate-venv/bin/sec-recon-gate" "${args[@]}"
         code=$?
+        # The contract is 0 / 1 / 2. A pass and a policy failure both write
+        # the report before exiting, so a 0 or a 1 with no report is not a
+        # verdict: the CLI did something other than gating, or the
+        # interpreter died before it could judge anything. Any other code is
+        # a kill signal or a missing binary. All of these are "the gate
+        # could not run": 2.
+        case "$code" in
+          0|1) [ -f "$out/gate-report.json" ] || code=2 ;;
+          2) ;;
+          *) code=2 ;;
+        esac
         {
           echo "exit-code=$code"
           if [ "$code" -eq 0 ]; then echo "verdict=pass"; else echo "verdict=fail"; fi
@@ -144,7 +221,7 @@ runs:
 
     - name: Upload SARIF to code scanning
       if: ${{ inputs.upload-sarif == 'true' }}
-      uses: github/codeql-action/upload-sarif@v4
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
       with:
         sarif_file: ${{ steps.gate.outputs.sarif-path }}
         category: ${{ inputs.sarif-category }}
