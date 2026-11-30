@@ -36,6 +36,7 @@ from sec_recon_agent.mcp_server.effects import declared_tool
 from sec_recon_agent.mcp_server.errors import (
     MalformedOsvPayloadError,
     OsvConnectionError,
+    OsvRateLimitError,
     OsvRequestError,
     OsvServerError,
 )
@@ -214,6 +215,10 @@ async def _osv_query(package_name: str, ecosystem: str, version: str) -> dict[st
         raise OsvRequestError(f"OSV request landed on unexpected host: {final_host}")
     if resp.status_code >= 500:
         raise OsvServerError(f"OSV returned HTTP {resp.status_code}")
+    if resp.status_code == 429:
+        # Same message as any other 4xx, its own type: a rate limit is about
+        # OSV's availability, not about the package that was asked for.
+        raise OsvRateLimitError(f"OSV returned HTTP {resp.status_code}")
     if resp.status_code != 200:
         raise OsvRequestError(f"OSV returned HTTP {resp.status_code}")
     if resp.content is not None and len(resp.content) > OSV_MAX_BYTES:
@@ -271,7 +276,9 @@ async def osv_lookup(
         if not isinstance(raw_vulns, list):
             raise MalformedOsvPayloadError("OSV 'vulns' field was not a list")
 
-        truncated = len(raw_vulns) > MAX_VULNS_RETURNED
+        # OSV pages long answers: a `next_page_token` means it holds advisories
+        # this single request did not return, however few came back here.
+        truncated = len(raw_vulns) > MAX_VULNS_RETURNED or bool(payload.get("next_page_token"))
         vulns: list[OsvVuln] = []
         for raw in raw_vulns[:MAX_VULNS_RETURNED]:
             if not isinstance(raw, dict):
