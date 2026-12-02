@@ -192,7 +192,7 @@ function renderGrounding(g: GroundingAssessment, shared: boolean): string {
   lines.push(
     shared
       ? "_As written in the shared link: this site cannot re-run the check, so every status below is a claim._"
-      : "_Deterministic post-run check: every tool-derived claim re-verified server-side against the tool results captured from the run (not the model's self-assessment)._",
+      : "_Deterministic post-run check: CVE ids, signal fields (CVSS, KEV, EPSS, exploit and ransomware flags) and ATT&CK ids re-verified server-side against the tool results captured from the run (not the model's self-assessment)._",
   );
   lines.push("");
   lines.push(`- **Status**: ${g.status}`);
@@ -231,16 +231,16 @@ function renderProvenance(shared: boolean): string {
     "- **Deterministic** (server-computed, not the model): SSVC verdict, grounding verification. Fixed code stamps these after the model returns; the same signals always produce the same result.",
   );
   lines.push(
-    "- **Model-authored** (tool-grounded): summary, recommended action, confidence, reasoning chain. Written by the LLM, constrained to the typed TriageReport schema and grounded in the tool returns.",
+    "- **Model-authored** (not re-checked): summary, severity, affected products, ATT&CK names, tactics and mitigations, recommended action, confidence, signal coverage, reasoning chain. Written by the LLM from the tool returns, constrained to the typed TriageReport schema; no code compares them with what the tools returned.",
   );
   lines.push(
-    "- **External feed data** (verbatim): CVE / CVSS / CWE, KEV + EPSS, exploit signals, ATT&CK mapping, from NVD, CISA, FIRST, Exploit-DB / GitHub, OSV.dev and MITRE. Untrusted free text is fenced before reaching the model.",
+    "- **External feed data** (copied by the model, re-checked by code): CVE id, CVSS score, KEV + due date, ransomware flag, EPSS, public exploit, ATT&CK ids, from NVD, CISA, FIRST, Exploit-DB / GitHub, OSV.dev and MITRE. The grounding verifier checks them against the tool returns; a value the model left blank, such as a missing CVSS score, is not flagged. Untrusted free text is fenced before reaching the model; a description the model copies into a CVE card is not re-checked.",
   );
   lines.push("");
   lines.push(
     shared
       ? "These lanes describe a live run. This report came from a shared link, so none of them can be checked: whoever wrote the link held every pen, the deterministic lane included."
-      : "A prompt injection that fully persuades the model still cannot talk the verdict down from what the tools returned, even by leaving a CVE out of the report: the model does not hold that pen, the deterministic lane does. It can steer which tools run, and a signal no tool returned cannot count.",
+      : "A prompt injection that fully persuades the model still cannot pull the verdict below what the KEV, EPSS and exploit returns call for, even by leaving a CVE out of the report: the model does not hold that pen, the deterministic lane does. The injection can still steer which tools run; where no tool returned a signal, the verdict goes without it or takes the model's value and says so.",
   );
   lines.push("");
   return lines.join("\n");
