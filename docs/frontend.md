@@ -226,6 +226,8 @@ flowchart LR
 
 The registry is a static module (`lib/commands.ts`); context-dependent commands gate through a `visible(ctx)` predicate rather than conditional construction, so the filter always sees a stable item set. Section and reference commands consume the same `lib/guide-data.ts` the guide page renders from - one source, no drift. The binding is platform-split on purpose: registering `Ctrl+K` on macOS too would hijack readline kill-line inside the triage textarea.
 
+On `/r` the report on screen comes from the link, while the triage context still holds the visitor's own history selection: it survives in-app navigation, for example Back from `/triage`. The palette context carries no selection there (the provider drops it on `/r`), and the registry guards the same route again. Copy link and the .md / JSON exports are hidden, because they would export the visitor's own last triage and its query; the page's own buttons act on the shared report and carry the unverified marking. PDF, grounding and trace only drive the page, so on `/r` they are listed from what the page renders (`ctx.pageHas`: the target element is in the DOM when the palette opens), not from the selection. `scripts/commands.test.mjs` pins this in `npm run test:contracts`.
+
 Fuzzy matching and combobox accessibility come from `cmdk`; the dialog shell is composed from `@radix-ui/react-dialog` directly (see the decisions log for why not cmdk's built-in dialog).
 
 ## In-app documentation
