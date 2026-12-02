@@ -146,7 +146,7 @@ const GROUNDING_META: Record<
     icon: CircleCheck,
     label: "grounded",
     iconClass: "text-[hsl(var(--success))]",
-    gloss: "Every checked claim is backed by an actual tool result from this run.",
+    gloss: "No checked claim is unbacked or contradicted by a tool result from this run.",
   },
   suspect: {
     icon: AlertTriangle,
@@ -455,9 +455,9 @@ export function TriageReportView({
                     {fenced && (
                       <div
                         className="mb-1 text-[10px] uppercase tracking-wider text-muted-foreground"
-                        title="This description comes from the external feed, not from the agent. The backend wraps such free text in markers so the model treats it as data, not instructions (prompt-injection defense); the UI renders it as a quote."
+                        title="The model copied this description from a feed, markers included: the backend wraps such free text in markers so the model treats it as data, not instructions (prompt-injection defense). The UI renders it as a quote; no code compares the copy with the feed."
                       >
-                        NVD description (untrusted vendor text)
+                        Feed description (untrusted, copied by the model)
                       </div>
                     )}
                     <p className={cn("text-sm leading-relaxed", fenced && "border-l-2 border-muted pl-3 text-muted-foreground")}>
@@ -744,13 +744,13 @@ function SignalCoverageStrip({ coverage, shared }: { coverage: FeedStatus[]; sha
   if (!coverage || coverage.length === 0) return null;
   return (
     <div className="rounded-lg border border-border bg-card/50 p-3">
-      <div className="mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-        <Radar className="h-3.5 w-3.5" />
-        Signal coverage
+      <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">
+        <Radar className="h-3.5 w-3.5 shrink-0" />
+        <span className="whitespace-nowrap">Signal coverage</span>
         <span className="normal-case tracking-normal text-muted-foreground">
           {shared
             ? "per-feed results as written in the shared link"
-            : "what each feed actually returned; a miss or an error is reported as such, never hidden"}
+            : "the model's report of what each feed returned, not checked by code; the verdict notes any signal it had no tool return for"}
         </span>
       </div>
       <div className="flex flex-wrap gap-1.5">
@@ -909,7 +909,7 @@ function GroundingBadge({
       <TooltipContent>
         {shared
           ? "Grounding as written in the shared link. This site cannot re-run the verifier without the original tool results, so the status is a claim, not a check. Click for the per-claim breakdown the link carries."
-          : "Deterministic grounding verification: after the model returns, the server re-checks every tool-derived claim (CVE identity, CVSS, KEV, EPSS, exploit flags, ATT&CK ids) against the tool results captured from the run. Not the model's self-assessment. Click for the per-claim breakdown."}
+          : "Deterministic grounding verification: after the model returns, the server re-checks the CVE ids, signal fields (CVSS, KEV, EPSS, exploit and ransomware flags) and ATT&CK ids against the tool results captured from the run. Not the model's self-assessment. Click for the per-claim breakdown."}
       </TooltipContent>
     </Tooltip>
   );
@@ -961,7 +961,7 @@ function GroundingSection({
               <span className="text-[11px] normal-case tracking-normal text-muted-foreground">
                 {shared
                   ? "as written in the shared link; this site cannot re-run the check"
-                  : "every tool-derived claim re-checked against what the tools actually returned"}
+                  : "CVE ids, signal fields and ATT&CK ids re-checked against what the tools actually returned"}
               </span>
             </div>
             <ChevronDown
@@ -1006,10 +1006,12 @@ function GroundingSection({
             {grounding.status === "grounded" && (
               <p className="text-xs text-muted-foreground">
                 {grounding.claims_checked === 0
-                  ? "The report makes no checkable tool-derived claims."
+                  ? shared
+                    ? "The link claims the report makes no checkable claims."
+                    : "The report makes no checkable claims."
                   : shared
-                    ? `The link claims all ${grounding.claims_checked} tool-derived claims matched the tool returns of its run.`
-                    : `All ${grounding.claims_checked} tool-derived claims match the tool returns captured from this run.`}
+                    ? `The link claims ${grounding.supported} of ${grounding.claims_checked} checked claims matched the tool returns of its run${grounding.unverifiable > 0 ? `, and ${grounding.unverifiable} could not be judged either way` : ""}.`
+                    : `${grounding.supported} of ${grounding.claims_checked} checked claims matched the tool returns captured from this run${grounding.unverifiable > 0 ? `; ${grounding.unverifiable} could not be judged either way` : ""}.`}
               </p>
             )}
             {grounding.findings.length > 0 && (
@@ -1089,7 +1091,7 @@ function ReasoningChain({ steps }: { steps: string[] }) {
                 {steps.length} steps
               </Badge>
               <span className="text-[11px] normal-case tracking-normal text-muted-foreground">
-                the agent&apos;s own log of tool calls and decisions, in order
+                the model&apos;s own account of its tool calls and decisions, in order
               </span>
             </div>
             <ChevronDown
