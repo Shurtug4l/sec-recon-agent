@@ -51,6 +51,31 @@ class Settings(BaseSettings):
     # on the WAF instead.
     rate_limit_per_minute: int | None = Field(default=None, ge=0, le=10_000)
 
+    @field_validator(
+        "anthropic_api_key",
+        "nvd_api_key",
+        "github_token",
+        "mcp_auth_token",
+        mode="before",
+    )
+    @classmethod
+    def _blank_secret_to_none(cls, raw: object, info: ValidationInfo) -> object:
+        # action.yml and docker-compose pass an unset secret as "". Kept as
+        # SecretStr("") it reads as set, and consumers that test `is None`
+        # use it as a credential: an empty bearer for GitHub (the search arm
+        # errors), an empty apiKey header to NVD. Blank means unset.
+        if isinstance(raw, str) and raw.strip() == "":
+            # Whitespace-only is a typo or a templating slip. For an outbound
+            # credential, unset is the same as not configuring it. For the MCP
+            # bearer gate, unset switches a control off: refuse to start.
+            if raw and info.field_name == "mcp_auth_token":
+                raise ValueError(
+                    "MCP_AUTH_TOKEN is whitespace only: leave it empty to run "
+                    "the MCP server open, or set a real token"
+                )
+            return None
+        return raw
+
     @field_validator("api_keys", mode="before")
     @classmethod
     def _split_api_keys(cls, raw: object) -> object:
