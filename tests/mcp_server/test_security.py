@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterable, Iterator
 from typing import Any, Literal
 
+import pytest
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -19,6 +20,7 @@ from sec_recon_agent.mcp_server.security import (
     UNTRUSTED_START,
     fence_untrusted,
     neutralize_markers,
+    reference_urls,
 )
 from sec_recon_agent.mcp_server.server import _register_tools, mcp
 
@@ -103,6 +105,8 @@ def test_max_chars_bounds_the_payload_after_neutralization() -> None:
 FENCED_FIELDS: dict[tuple[type, str], int] = {
     (models.CVEDetail, "description"): models.CVE_DESCRIPTION_CHARS,
     (models.CVECandidate, "summary"): models.CVE_CANDIDATE_SUMMARY_CHARS,
+    (models.KevCheck, "vendor_project"): models.KEV_VENDOR_PRODUCT_CHARS,
+    (models.KevCheck, "product"): models.KEV_VENDOR_PRODUCT_CHARS,
     (models.KevCheck, "vulnerability_name"): models.KEV_VULNERABILITY_NAME_CHARS,
     (models.KevCheck, "required_action"): models.KEV_REQUIRED_ACTION_CHARS,
     (models.KevCheck, "notes"): models.KEV_NOTES_CHARS,
@@ -142,9 +146,22 @@ def test_fenced_field_inventory_matches_the_security_docstring() -> None:
 # fenced. Each must be listed under the docstring's NOT-applied heading, so the
 # fenced/exempt inventory stays complete when a side field is added.
 VALIDATED_IDENTIFIER_FIELDS: tuple[tuple[type, str], ...] = (
-    (models.CVEDetail, "cvss_v3_severity"),
+    (models.CVEDetail, "published"),
+    (models.CVEDetail, "last_modified"),
     (models.CVEDetail, "cwe_ids"),
     (models.CVEDetail, "affected_cpes"),
+    (models.EpssScore, "score_date"),
+    (models.ExploitCheck, "exploit_db_ids"),
+    (models.KevCheck, "date_added"),
+    (models.KevCheck, "due_date"),
+    (models.PatchEntry, "product_cpe"),
+    (models.PatchEntry, "fixed_in_version"),
+    (models.PatchEntry, "version_range_start"),
+    (models.OsvVuln, "id"),
+    (models.OsvVuln, "aliases"),
+    (models.OsvVuln, "severity"),
+    (models.OsvVuln, "introduced"),
+    (models.OsvVuln, "fixed"),
     (models.SbomComponent, "name"),
     (models.SbomComponent, "version"),
     (models.SbomComponent, "purl"),
@@ -177,13 +194,9 @@ def test_validated_identifier_inventory_matches_the_security_docstring() -> None
 # of the buckets below, each of which the tests check in its own way.
 
 # Validated identifiers whose check lives in the tool, not on the model: the
-# served schema carries no pattern for them. Tracked in #160. The list only
-# shrinks.
-VALIDATED_IN_THE_TOOL_ONLY: tuple[tuple[type, str], ...] = (
-    (models.CVEDetail, "cvss_v3_severity"),
-    (models.CVEDetail, "affected_cpes"),
-    (models.SbomComponent, "ecosystem"),
-)
+# served schema carries no pattern for them. Emptied by #160 and pinned empty:
+# a validated identifier carries its pattern on the model.
+VALIDATED_IN_THE_TOOL_ONLY: tuple[tuple[type, str], ...] = ()
 
 # Ids whose served schema carries a `pattern` that is anchored and closed to
 # prose.
@@ -212,7 +225,7 @@ URL_FIELDS: tuple[tuple[type, str], ...] = (
 # Written by the server or echoed from the tool's own arguments. No schema
 # property tells these apart, so the bucket is review-only and its size is
 # pinned. The OSV package and version are caller text, bounded in length only,
-# not identifiers: tracked in #160.
+# not identifiers: tracked in #331.
 SERVER_SET_OR_SELF_ECHO_FIELDS: tuple[tuple[type, str], ...] = (
     (models.SbomComponentList, "format"),  # one of the three parser names
     (models.OsvScanResult, "package"),  # the package_name argument, up to 200 chars
@@ -231,33 +244,9 @@ BUNDLED_DATA_FIELDS: tuple[tuple[type, str], ...] = (
 )
 
 # Debt, not a classification: upstream-controlled strings that reach the model
-# neither fenced nor validated. Tracked in #160. The list only shrinks: a new
-# field is fenced or validated, never parked here.
-KNOWN_UNFENCED_UPSTREAM: tuple[tuple[type, str], ...] = (
-    # NVD record: str() of whatever value arrives, no length cap.
-    (models.CVEDetail, "published"),
-    (models.CVEDetail, "last_modified"),
-    # FIRST EPSS: any string, no length cap.
-    (models.EpssScore, "score_date"),
-    # Exploit-DB CSV `id` column, stripped: 20 entries, no cap per entry.
-    (models.ExploitCheck, "exploit_db_ids"),
-    # CISA KEV: stripped, cut to 200 chars (names) and 32 chars (dates).
-    (models.KevCheck, "vendor_project"),
-    (models.KevCheck, "product"),
-    (models.KevCheck, "date_added"),
-    (models.KevCheck, "due_date"),
-    # NVD CPE match: cut to 400 chars (CPE) and 100 chars (versions).
-    (models.PatchEntry, "product_cpe"),
-    (models.PatchEntry, "fixed_in_version"),
-    (models.PatchEntry, "version_range_start"),
-    # OSV.dev: stripped, cut to 100 chars (id, versions), 120 (severity) and
-    # 60 per alias.
-    (models.OsvVuln, "id"),
-    (models.OsvVuln, "aliases"),
-    (models.OsvVuln, "severity"),
-    (models.OsvVuln, "introduced"),
-    (models.OsvVuln, "fixed"),
-)
+# neither fenced nor validated. Emptied by #160 (sixteen fields) and pinned
+# empty: a new field is fenced or validated, never parked here.
+KNOWN_UNFENCED_UPSTREAM: tuple[tuple[type, str], ...] = ()
 
 INVENTORIES: dict[str, Iterable[tuple[type, str]]] = {
     "fenced": FENCED_FIELDS,
@@ -457,13 +446,11 @@ def test_result_models_send_what_their_served_schema_declares() -> None:
 
 
 def test_the_debt_and_the_review_only_buckets_do_not_grow() -> None:
-    assert len(set(KNOWN_UNFENCED_UPSTREAM)) == 16, (
-        "fence or validate a new upstream string instead of adding it here; "
-        "lower this number when #160 removes an entry"
+    assert len(set(KNOWN_UNFENCED_UPSTREAM)) == 0, (
+        "fence or validate a new upstream string instead of adding it here"
     )
-    assert len(set(VALIDATED_IN_THE_TOOL_ONLY)) == 3, (
-        "put the pattern on the model instead of adding a tool-only identifier; "
-        "lower this number when #160 removes an entry"
+    assert len(set(VALIDATED_IN_THE_TOOL_ONLY)) == 0, (
+        "put the pattern on the model instead of adding a tool-only identifier"
     )
     assert len(set(SERVER_SET_OR_SELF_ECHO_FIELDS)) == 4, (
         "this bucket is not checked against the schema: a new entry is a review decision"
@@ -549,3 +536,36 @@ def test_unfenced_oversize_description_is_rejected_by_the_model() -> None:
     except ValidationError:
         return
     raise AssertionError("an over-cap description must not validate")
+
+
+def test_reference_urls_strips_dedups_in_order_and_stops_at_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The walker cve_lookup, patch_lookup and osv_lookup read references
+    through. A feed can list thousands: nothing past the limit is validated."""
+    from sec_recon_agent.mcp_server import security
+
+    validated: list[object] = []
+    real_http_url = security.http_url
+
+    def recording(value: object) -> str | None:
+        validated.append(value)
+        return real_http_url(value)
+
+    monkeypatch.setattr(security, "http_url", recording)
+    entries = [
+        {"url": "  https://example.com/a\n"},
+        {"url": "https://example.com/a"},
+        {"url": "\thttps://example.com/a "},
+        {"url": "not a url"},
+        {"url": 7},
+        "not an object",
+        *({"url": f"https://example.com/{i}"} for i in range(5000)),
+    ]
+
+    urls = reference_urls(entries, 5)
+
+    assert urls == ["https://example.com/a", *(f"https://example.com/{i}" for i in range(4))]
+    # Five kept and one refused: duplicates and the 4,996 past the limit never reach it.
+    assert len(validated) == 6
+    assert reference_urls(7, 5) == reference_urls(None, 5) == reference_urls({"url": "x"}, 5) == []

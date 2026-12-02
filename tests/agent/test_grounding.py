@@ -296,6 +296,20 @@ def test_each_existence_proof_backs_the_cve_id(proof: ToolInvocation) -> None:
     assert assessment.supported >= 1
 
 
+@pytest.mark.parametrize("tool", ["cve_lookup", "patch_lookup"])
+def test_a_rejected_nvd_record_does_not_back_the_cve_id(tool: str) -> None:
+    content = (
+        {**_cve_detail_content(score=None), "vuln_status": "Rejected"}
+        if tool == "cve_lookup"
+        else {"cve_id": CVE, "has_fix": False, "vuln_status": "Rejected"}
+    )
+    assessment = verify_grounding(_report(_cve()), [_invocation(tool, content)])
+    assert assessment.status is GroundingStatus.SUSPECT
+    assert [(f.field, f.status, f.detail) for f in assessment.findings] == [
+        ("cve_id", GroundingClaimStatus.UNBACKED, "no tool return proves this CVE exists"),
+    ]
+
+
 def test_an_unproven_cve_the_tools_answered_for_keeps_its_field_checks() -> None:
     """The identity finding does not hide what the tools did say about the id."""
     invocations = [_invocation("kev_check", _kev_content(in_catalog=False))]
@@ -788,8 +802,39 @@ def test_a_cve_id_finding_precedes_its_signal_findings_and_the_cap_cuts_the_end(
     was backed. Sorting the findings, or cutting anywhere but the end, could
     list a signal finding and drop the unbacked identity it belongs to."""
     report, invocations = _mixed_report()
+    # Every claim the verifier records, supported ones included: the findings
+    # only show the checks that fail on these fixtures.
+    recorded: list[tuple[str, str]] = []
+    real_record = grounding_module._Collector.record
+
+    def spy(self: Any, subject: str, claim_field: str, *rest: Any, **kwargs: Any) -> None:
+        recorded.append((subject, claim_field))
+        real_record(self, subject, claim_field, *rest, **kwargs)
+
+    monkeypatch.setattr(grounding_module._Collector, "record", spy)
     whole = verify_grounding(report, invocations)
     assert not whole.truncated
+    assert len(recorded) == whole.claims_checked
+    # A listed CVE's claims form one block that opens with its cve_id claim:
+    # no signal claim on a CVE is recorded before the identity claim of the
+    # same pass over it, whatever its outcome.
+    reported = {cve.cve_id for cve in report.cves}
+    opened: str | None = None
+    blocks = 0
+    for subject, claim_field in recorded:
+        if claim_field == "cve_id":
+            opened = subject
+            blocks += 1
+        elif claim_field in _SIGNAL_FIELDS:
+            assert subject == opened, f"{claim_field} on {subject} recorded outside its block"
+        else:
+            # Omission and ATT&CK claims come after every CVE block.
+            opened = None
+            assert subject not in reported
+    assert blocks == len(report.cves)
+    # The proven CVE's signal claims are in the record though its identity
+    # claim emits no finding.
+    assert {field for subject, field in recorded if subject == CVE} > {"cve_id"}
     emitted = [(f.subject, f.field, f.status.value) for f in whole.findings]
     with_identity_finding = {subject for subject, field, _ in emitted if field == "cve_id"}
     assert with_identity_finding == {_UNREADABLE, _ECHOED, _FABRICATED}

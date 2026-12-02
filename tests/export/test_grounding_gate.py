@@ -31,7 +31,7 @@ from sec_recon_agent.agent.schema import (
 )
 from sec_recon_agent.agent.trajectory import ToolInvocation, extract_tool_invocations
 from sec_recon_agent.export.openvex import to_openvex
-from sec_recon_agent.export.records import cve_grounding
+from sec_recon_agent.export.records import CveGrounding, cve_grounding
 from sec_recon_agent.export.sarif import to_sarif
 
 _TS = datetime(2026, 11, 26, 12, 0, 0, tzinfo=UTC)
@@ -220,6 +220,43 @@ def test_a_cve_a_lookup_proves_is_affected_whatever_its_signal_flags() -> None:
     report = report.model_copy(update={"grounding": grounding})
     assert grounding.status is GroundingStatus.SUSPECT
     assert _statements(report)[_A]["status"] == "affected"
+
+
+@pytest.mark.parametrize(
+    "returned",
+    [
+        _call(
+            "cve_lookup",
+            {"cve_id": _A},
+            {"cve_id": _A, "description": "Rejected reason: withdrawn.", "vuln_status": "Rejected"},
+        ),
+        _call(
+            "patch_lookup",
+            {"cve_id": _A},
+            {"cve_id": _A, "has_fix": False, "vuln_status": "Rejected"},
+        ),
+    ],
+    ids=["cve_lookup", "patch_lookup"],
+)
+def test_a_cve_nvd_rejected_is_under_investigation(returned: ToolInvocation) -> None:
+    # Verifier output over the tool return: NVD still answers for a withdrawn
+    # id, and that record is not proof the CVE exists.
+    report = _report(None, cves=(_A,))
+    report = report.model_copy(update={"grounding": verify_grounding(report, [returned])})
+    statement = _statements(report)[_A]
+    assert statement["status"] == "under_investigation"
+    assert "action_statement" not in statement
+    assert statement["status_notes"].startswith("Grounding flagged this CVE: cve_id unbacked")
+    assert _results(report)[_A]["properties"]["grounding"] == "flagged"
+
+
+def test_the_same_record_not_rejected_is_affected() -> None:
+    detail = {"cve_id": _A, "description": "Log4j2 JNDI lookup flaw.", "vuln_status": "Analyzed"}
+    report = _report(None, cves=(_A,))
+    grounding = verify_grounding(report, [_call("cve_lookup", {"cve_id": _A}, detail)])
+    assert _statements(report.model_copy(update={"grounding": grounding}))[_A]["status"] == (
+        "affected"
+    )
 
 
 def _loaded(cve_id: str) -> CVEReference:
@@ -430,19 +467,28 @@ _CAPPED_NOTE = (
 )
 
 
-def _capped_with_one_unverifiable_signal() -> TriageReport:
-    listed = _claim(_A, "cvss_v3_score", GroundingClaimStatus.UNVERIFIABLE)
-    return _report(_suspect(listed, truncated=True), cves=(_A,))
+def _capped_with_unverifiable_signals() -> TriageReport:
+    """A stamp the verifier capped while backing the CVE's identity: an OSV
+    alias proves the id, every signal feed answered unreadably, and six
+    copies of the fully claimed CVE emit 42 unverifiable signal findings."""
+    report = _stamped([_loaded(_A)] * 6, [_osv_alias(_A), *_unreadable_feeds(_A)])
+    grounding = report.grounding
+    assert grounding is not None
+    assert (grounding.status, grounding.truncated) == (GroundingStatus.GROUNDED, True)
+    assert {(f.subject, f.field == "cve_id", f.status) for f in grounding.findings} == {
+        (_A, False, GroundingClaimStatus.UNVERIFIABLE),
+    }
+    return report
 
 
 def test_openvex_says_a_capped_stamp_may_hide_a_signal_flag() -> None:
-    statement = _statements(_capped_with_one_unverifiable_signal())[_A]
+    statement = _statements(_capped_with_unverifiable_signals())[_A]
     assert statement["status"] == "affected"
     assert statement.get("status_notes") == _CAPPED_NOTE
 
 
 def test_sarif_says_a_capped_stamp_may_hide_a_signal_flag() -> None:
-    result = _results(_capped_with_one_unverifiable_signal())[_A]
+    result = _results(_capped_with_unverifiable_signals())[_A]
     assert result["properties"]["grounding"] == "verified"
     assert result["message"]["text"].startswith(_CAPPED_NOTE)
 
@@ -468,6 +514,10 @@ def _unreadable_feeds(cve_id: str) -> list[ToolInvocation]:
 
 # 40 characters: exactly the length the verifier cuts a subject to.
 _SUBJECT_LONG = "CVE-2024-" + "1" * 31
+_SHARED_SUBJECT_NOTE = (
+    "Not verified: the grounding findings were truncated and an id this long"
+    " can share them with another."
+)
 _SHARED_SUBJECT = {
     "two 41-character ids": (_SUBJECT_LONG + "1", _SUBJECT_LONG + "2"),
     "a 40-character id under a 41-character one": (_SUBJECT_LONG + "1", _SUBJECT_LONG),
@@ -501,11 +551,17 @@ def test_an_id_sharing_a_cut_subject_is_not_read_from_its_sibling(
         (_SUBJECT_LONG, False, expected),
     }
     statements = _statements(report)
-    assert statements[fabricated]["status"] == "under_investigation"
-    assert _results(report)[fabricated]["properties"]["grounding"] != "verified"
+    results = _results(report)
     # Nothing on a capped stamp tells the two apart, so the proven one is
-    # withheld as well.
-    assert statements[proven]["status"] == "under_investigation"
+    # withheld as well, and neither is read from the listed findings: the
+    # label is `unverified`, not `flagged` with the sibling's flags.
+    for cve_id in (fabricated, proven):
+        assert statements[cve_id]["status"] == "under_investigation"
+        assert statements[cve_id]["status_notes"] == _SHARED_SUBJECT_NOTE
+        assert results[cve_id]["properties"]["grounding"] == "unverified"
+        assert cve_grounding(report, cve_id) == CveGrounding(
+            "unverified", _SHARED_SUBJECT_NOTE, False
+        )
 
 
 def test_an_id_shorter_than_a_cut_subject_keeps_its_own_findings() -> None:

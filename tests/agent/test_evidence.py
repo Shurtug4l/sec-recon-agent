@@ -95,10 +95,12 @@ def test_an_osv_string_that_only_contains_a_cve_id_proves_nothing() -> None:
     evidence = build_evidence(
         [
             _osv(
-                {"id": f"MAL-{CVE}", "aliases": [f"see {CVE}", f"{CVE} (disputed)"]},
+                {"id": f"MAL-{CVE}", "aliases": [f"see:{CVE}", f"{CVE}.disputed"]},
             ),
         ],
     )
+    # The return parses: the ids are refused as proof, not set aside unread.
+    assert evidence.unparsed == {}
     assert evidence.proven_cve_ids == set()
     assert evidence.mentioned_cve_ids == set()
 
@@ -130,3 +132,35 @@ def test_an_answer_with_no_entry_is_a_mention_not_a_proof() -> None:
 def test_a_catalog_entry_proves_the_cve_exists() -> None:
     evidence = build_evidence([_invocation("kev_check", {"cve_id": CVE, "in_catalog": True})])
     assert evidence.proven_cve_ids == {CVE}
+
+
+def _nvd_returns(vuln_status: str | None) -> list[ToolInvocation]:
+    """A cve_lookup and a patch_lookup return for one NVD record."""
+    status = {} if vuln_status is None else {"vuln_status": vuln_status}
+    detail = {"cve_id": CVE, "description": "Withdrawn.", **status}
+    return [
+        _invocation("cve_lookup", detail),
+        _invocation("patch_lookup", {"cve_id": CVE, "has_fix": False, **status}),
+    ]
+
+
+def test_a_rejected_nvd_record_is_a_mention_not_a_proof() -> None:
+    """NVD keeps answering for a withdrawn id: the record is indexed, and it
+    does not show that the CVE exists."""
+    for returned in _nvd_returns("Rejected"):
+        evidence = build_evidence([returned])
+        assert evidence.proven_cve_ids == set(), returned.tool_name
+        assert evidence.mentioned_cve_ids == {CVE}, returned.tool_name
+        assert evidence.unparsed == {}
+    assert [d.cve_id for d in build_evidence(_nvd_returns("Rejected")).cve_details[CVE]] == [CVE]
+
+
+@pytest.mark.parametrize("vuln_status", ["Analyzed", "Modified", "Awaiting Analysis", None])
+def test_an_nvd_record_of_any_other_status_proves_the_cve_exists(vuln_status: str | None) -> None:
+    for returned in _nvd_returns(vuln_status):
+        assert build_evidence([returned]).proven_cve_ids == {CVE}, returned.tool_name
+
+
+def test_a_rejected_record_does_not_unprove_what_another_feed_proves() -> None:
+    kev = _invocation("kev_check", {"cve_id": CVE, "in_catalog": True})
+    assert build_evidence([*_nvd_returns("Rejected"), kev]).proven_cve_ids == {CVE}

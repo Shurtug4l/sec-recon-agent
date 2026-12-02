@@ -1,31 +1,36 @@
 """NVD CVE lookup tool. Returns a typed CVEDetail for a given CVE ID."""
 
 import re
-from typing import Any
+from typing import Any, get_args
 
 import httpx
 import structlog
 
 from sec_recon_agent.mcp_server.effects import declared_tool
-from sec_recon_agent.mcp_server.errors import (
-    CveNotFoundError,
-    MalformedNvdPayloadError,
-)
+from sec_recon_agent.mcp_server.errors import MalformedNvdPayloadError
 from sec_recon_agent.mcp_server.models import (
-    CPE_MAX_CHARS,
-    CVE_CPES_MAX,
     CVE_CWE_IDS_MAX,
     CVE_DESCRIPTION_CHARS,
     CWE_ID_PATTERN,
+    NVD_TIMESTAMP_PATTERN,
     CVEDetail,
     CveIdStr,
+    CvssV3Severity,
 )
 from sec_recon_agent.mcp_server.nvd_client import (
     HTTP_TIMEOUT_SECONDS,
     NVD_BASE_URL,
+    extract_cpes,
+    extract_references,
+    extract_vuln_status,
     nvd_get,
+    parse_cve_envelope,
 )
-from sec_recon_agent.mcp_server.security import fence_untrusted
+from sec_recon_agent.mcp_server.security import (
+    fence_untrusted,
+    number_in_range,
+    whole_identifier,
+)
 from sec_recon_agent.observability import get_tracer
 
 log = structlog.get_logger()
@@ -35,13 +40,10 @@ _tracer = get_tracer()
 __all__ = ["NVD_BASE_URL", "cve_lookup"]
 
 _CWE_ID_RE = re.compile(CWE_ID_PATTERN)
-# CPE 2.3 formatted string: `cpe:2.3:` + part (a/o/h, or a wildcard) + ten
-# more colon-separated components of printable ASCII. Inside a component a
-# character is either anything but `:` and `\`, or a `\`-escape; the two
-# alternatives never overlap, so a failing match stays linear (an earlier
-# `[^\s:]*` version let `\:` split two ways and backtracked exponentially).
-_CPE_RE = re.compile(r"cpe:2\.3:[aoh*\-](?::(?:[!-9;-\[\]-~]|\\[!-~])*){10}")
-_CVSS_V3_SEVERITIES = frozenset({"NONE", "LOW", "MEDIUM", "HIGH", "CRITICAL"})
+_TIMESTAMP_RE = re.compile(NVD_TIMESTAMP_PATTERN)
+_CVSS_V3_SEVERITIES: dict[str, CvssV3Severity] = {
+    token: token for token in get_args(CvssV3Severity)
+}
 
 
 def _extract_english_description(cve: dict[str, Any]) -> str:
@@ -52,19 +54,30 @@ def _extract_english_description(cve: dict[str, Any]) -> str:
     return ""
 
 
-def _extract_cvss_v3(cve: dict[str, Any]) -> tuple[float | None, str | None]:
+def _extract_cvss_v3(
+    cve: dict[str, Any], cve_id: str
+) -> tuple[float | None, CvssV3Severity | None]:
     metrics = cve.get("metrics", {})
     for key in ("cvssMetricV31", "cvssMetricV30"):
         entries = metrics.get(key) or []
         if entries:
             data = entries[0].get("cvssData", {})
-            score = data.get("baseScore")
+            raw_score = data.get("baseScore")
+            score = number_in_range(raw_score, 0.0, 10.0)
+            # The score is a verdict input: read as "no score", a present
+            # value that is not a number in [0, 10] would take a High or
+            # Critical CVE out of Track* without a trace. It fails typed,
+            # and the message carries nothing from the payload.
+            if raw_score is not None and score is None:
+                raise MalformedNvdPayloadError(
+                    f"NVD record for {cve_id} carries an unusable CVSS v3 base score"
+                )
             severity = data.get("baseSeverity")
             # A CVSS v3 severity token or nothing: the field reaches the
             # model unfenced, so an unexpected upstream string is dropped.
             return (
-                float(score) if score is not None else None,
-                severity if isinstance(severity, str) and severity in _CVSS_V3_SEVERITIES else None,
+                score,
+                _CVSS_V3_SEVERITIES.get(severity) if isinstance(severity, str) else None,
             )
     return None, None
 
@@ -83,53 +96,21 @@ def _extract_cwe_ids(cve: dict[str, Any]) -> list[str]:
     return cwe_ids[:CVE_CWE_IDS_MAX]
 
 
-def _extract_cpes(cve: dict[str, Any]) -> list[str]:
-    # Only a whole CPE 2.3 formatted string within the length cap is kept:
-    # anything else is dropped, never truncated into a different name.
-    cpes: list[str] = []
-    for config in cve.get("configurations", []):
-        for node in config.get("nodes", []):
-            for match in node.get("cpeMatch", []):
-                cpe = match.get("criteria")
-                if (
-                    isinstance(cpe, str)
-                    and len(cpe) <= CPE_MAX_CHARS
-                    and _CPE_RE.fullmatch(cpe)
-                    and cpe not in cpes
-                ):
-                    cpes.append(cpe)
-    return cpes[:CVE_CPES_MAX]
-
-
-def _extract_references(cve: dict[str, Any]) -> list[str]:
-    refs: list[str] = []
-    for ref in cve.get("references", []):
-        url = ref.get("url")
-        if isinstance(url, str) and url not in refs:
-            refs.append(url)
-    return refs[:20]
-
-
 def _parse_cve_payload(cve_id: str, payload: dict[str, Any]) -> CVEDetail:
-    vulns = payload.get("vulnerabilities") or []
-    if not vulns:
-        raise CveNotFoundError(cve_id)
-    cve = vulns[0].get("cve")
-    if not isinstance(cve, dict):
-        raise MalformedNvdPayloadError(f"NVD payload missing 'cve' object for {cve_id}")
-
-    score, severity = _extract_cvss_v3(cve)
+    cve = parse_cve_envelope(payload, cve_id)
+    score, severity = _extract_cvss_v3(cve, cve_id)
     description = _extract_english_description(cve)
     return CVEDetail(
-        cve_id=cve.get("id", cve_id),
+        cve_id=cve_id,
         description=fence_untrusted(description, max_chars=CVE_DESCRIPTION_CHARS) or "",
         cvss_v3_score=score,
         cvss_v3_severity=severity,
-        published=str(cve.get("published", "")),
-        last_modified=str(cve.get("lastModified", "")),
+        vuln_status=extract_vuln_status(cve),
+        published=whole_identifier(cve.get("published"), _TIMESTAMP_RE),
+        last_modified=whole_identifier(cve.get("lastModified"), _TIMESTAMP_RE),
         cwe_ids=_extract_cwe_ids(cve),
-        affected_cpes=_extract_cpes(cve),
-        references=_extract_references(cve),
+        affected_cpes=extract_cpes(cve),
+        references=extract_references(cve),
     )
 
 

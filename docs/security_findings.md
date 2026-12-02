@@ -46,6 +46,8 @@ This document covers two sources:
 | P1 | `path.write_bytes` blocks the event loop during 5-20MB cache refresh | `mcp_server/tools/exploits.py`, `tools/kev.py` | **fixed (drift-sweep-scorecard)** | `await asyncio.to_thread(path.write_bytes, ...)` in both refresh paths; the loop keeps serving tool calls during a 5-20 MB refresh, which still runs at most once per cache TTL |
 | P1 | `asyncio.gather` paired with bare `create_task` leaves orphaned tasks on failure | `mcp_server/tools/exploits.py`, `tools/kev.py` | **fixed (#243)** | `AsyncClient` context exit cancels in-flight tasks; window is narrow |
 
+The audit's remaining items were carried in issue #160 and closed on 2026-12-02. Two of the last three rows above (the blocking cache write, the orphaned tasks) were already fixed when the issue was worked. The EPSS row was fixed for an entry that names another CVE, and one case was still open: an entry with no usable `cve` field (missing, null, not a string) read as the asked CVE with status `found`, which the grounding verifier takes as proof that the CVE exists. Any entry that does not carry the asked id now returns `upstream_error`. Its two refactors landed with it: one NVD record reader for `cve_lookup` and `patch_lookup` (`nvd_client.parse_cve_envelope`, which also refuses a record whose id is not the one asked), and one lazy-cache helper for the Exploit-DB index and the KEV catalog (`mcp_server/lazy_cache.py`). `FENCE_OVERHEAD` already replaced the hand-typed fence margin.
+
 ---
 
 ### Internal audit (multi-agent review 2026-09-22)
@@ -230,7 +232,7 @@ The MCP spec revision dated 2025-06-18 introduces Streamable HTTP as the recomme
 
 `tools/epss.py` used to return an empty `EpssScore(cve_id=cve_id)` after a `log.warning` when the FIRST.org response carried a different CVE-id than the one queried. The agent had no way to distinguish "CVE not in EPSS" (legitimate empty result) from "EPSS API misbehaved" (system fault), so a misbehavior could read as a "zero exploit probability" signal.
 
-**Fix landed (S1)**: `EpssScore.status` disambiguates the three states at the tool boundary (`found` / `not_found` / `upstream_error`); a mismatched upstream CVE-id returns `status=upstream_error` (span attribute `epss.status`), and `TriageReport.signal_coverage` carries the per-feed state so the agent and the UI see the fault explicitly. Hard request failures still raise a typed `EpssError`.
+**Fix landed (S1)**: `EpssScore.status` disambiguates the three states at the tool boundary (`found` / `not_found` / `upstream_error`); a mismatched upstream CVE-id returns `status=upstream_error` (span attribute `epss.status`; since 2026-12-02 an entry with a missing or non-string id does too), and `TriageReport.signal_coverage` carries the per-feed state so the agent and the UI see the fault explicitly. Hard request failures still raise a typed `EpssError`.
 
 ### P1 - `exploit_check` GitHub search counted CVE-database mirrors as public exploits (fixed)
 
