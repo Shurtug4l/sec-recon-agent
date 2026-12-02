@@ -158,8 +158,8 @@ runs:
         # uv reads uv.toml and the [tool.uv] table of a pyproject.toml from
         # the current directory. When this step ran in the workspace, a file
         # committed there chose the package index, and with it the build
-        # backend the last line below fetches and runs: code execution in the
-        # gate's environment before the gate starts. No configuration file is
+        # backend the last line below then fetched and ran: code execution in
+        # the gate's environment before the gate starts. No configuration file is
         # read, wherever the step runs; every option uv needs is on the
         # command lines.
         UV_NO_CONFIG: "1"
@@ -175,15 +175,17 @@ runs:
       # `uv pip install "$ACTION_PATH"` re-resolved on every run, so an
       # upstream major (mcp 2.0 dropping FastMCP) broke every consumer of an
       # already-released tag, and a hijacked transitive release would have
-      # executed in their CI unreviewed. Not pinned by the action ref: the
-      # build backend (hatchling and what it requires), which build isolation
-      # resolves from PyPI at install time with no hash, and the patch
-      # release of the interpreter `uv python install` picks. That is a
-      # supply-chain residual: the scanned repository has no say in where the
-      # backend comes from.
+      # executed in their CI unreviewed. The build backend comes from the
+      # same lock: the `build` dependency group pins hatchling, it is
+      # installed with --require-hashes like the runtime tree, and the
+      # package is built with --no-build-isolation so that uv uses that
+      # hatchling and resolves nothing at install time. Not pinned by the
+      # action ref: the patch release of the interpreter `uv python install`
+      # picks.
       run: |
         venv="$RUNNER_TEMP/sec-recon-gate-venv"
         reqs="$RUNNER_TEMP/sec-recon-gate-requirements.txt"
+        build_reqs="$RUNNER_TEMP/sec-recon-gate-build-requirements.txt"
         uv python install "$PYTHON_VERSION"
         # --no-project: the venv's interpreter is the python-version input,
         # and no pyproject.toml in the current directory has a say in it.
@@ -193,7 +195,12 @@ runs:
         uv export --project "$ACTION_PATH" --frozen --no-dev --no-emit-project \
           --output-file "$reqs" > /dev/null
         uv pip install --python "$venv/bin/python" --require-hashes -r "$reqs"
-        uv pip install --python "$venv/bin/python" --no-deps "$ACTION_PATH"
+        uv export --project "$ACTION_PATH" --frozen --only-group build --no-emit-project \
+          --output-file "$build_reqs" > /dev/null
+        uv pip install --python "$venv/bin/python" --require-hashes -r "$build_reqs"
+        # --offline: the build needs nothing from the index, and a change
+        # that made it need something fails here instead of fetching it.
+        uv pip install --python "$venv/bin/python" --no-deps --no-build-isolation --offline "$ACTION_PATH"
 
     - name: Run the gate
       id: gate

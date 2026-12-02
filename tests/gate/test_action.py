@@ -13,6 +13,7 @@ import os
 import re
 import stat
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -84,9 +85,9 @@ def test_the_gate_is_installed_from_the_action_directory_not_the_workspace() -> 
 
 def test_uv_takes_no_configuration_and_no_cache_from_its_surroundings() -> None:
     """uv reads uv.toml and [tool.uv] from the current directory: a file
-    committed to the scanned repository picked the package index the unhashed
-    build backend is fetched from. A cache directory exported earlier in the
-    job could hand it a prepared wheel the same way."""
+    committed to the scanned repository picked the package index the build
+    backend was then fetched from, with no hash. A cache directory exported
+    earlier in the job could hand it a prepared wheel the same way."""
     install = _install_step()
 
     assert _setup_uv_step()["env"]["UV_NO_CONFIG"] == "1"
@@ -108,6 +109,51 @@ def test_venv_is_recreated_when_the_action_runs_twice_in_a_job() -> None:
     (venv_line,) = re.findall(r"(?m)^\s*(uv venv .*)$", _install_step()["run"])
 
     assert " --clear " in venv_line
+
+
+def test_build_backend_is_installed_from_the_lock_with_hashes() -> None:
+    """Build isolation would resolve hatchling from the index at install
+    time, with no hash, on every consumer run. The backend is exported from
+    the lock's `build` group, installed with --require-hashes, and the
+    package is then built with the backend that is already in the venv."""
+    lines = re.findall(r"(?m)^\s*(uv (?:export|pip install) .*?)(?: \\)?$", _install_step()["run"])
+    export_build = next(i for i, line in enumerate(lines) if "--only-group build" in line)
+    install_build = next(i for i, line in enumerate(lines) if '-r "$build_reqs"' in line)
+    install_package = next(
+        i for i, line in enumerate(lines) if '"$ACTION_PATH"' in line and "pip install" in line
+    )
+
+    assert "--frozen" in lines[export_build]
+    assert "--require-hashes" in lines[install_build]
+    assert "--no-build-isolation" in lines[install_package]
+    assert "--no-deps" in lines[install_package]
+    assert "--offline" in lines[install_package]
+    assert export_build < install_build < install_package
+
+
+def test_build_backend_pin_is_the_one_the_lock_group_holds() -> None:
+    """Two places name the backend: [build-system] for every other build of
+    the package, the `build` group for the lock the action installs from.
+    They hold the same exact pin, or the action builds with one hatchling
+    and everything else with another."""
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    group = pyproject["dependency-groups"]["build"]
+
+    assert pyproject["build-system"]["requires"] == group
+    assert all(re.fullmatch(r"[a-z0-9-]+==[0-9][0-9a-z.]*", requirement) for requirement in group)
+
+    # The action installs from uv.lock, so a pin bumped without a re-lock
+    # would change nothing there: the lock has to hold the same versions.
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    locked = {package["name"]: package["version"] for package in lock["package"]}
+    (root,) = [package for package in lock["package"] if package["name"] == "sec-recon-agent"]
+    in_lock = [
+        f"{entry['name']}{entry['specifier']}"
+        for entry in root["metadata"]["requires-dev"]["build"]
+    ]
+
+    assert in_lock == group
+    assert [f"{name}=={locked[name]}" for name in (r.split("==")[0] for r in group)] == group
 
 
 def test_setup_uv_is_given_an_exact_version() -> None:
