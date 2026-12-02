@@ -126,7 +126,21 @@ runs:
       # Pinned to a commit SHA: a tag can be moved, and this step runs in
       # every consumer's CI. Dependabot bumps the SHA and the version comment.
       uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      env:
+        # For any uv the setup action may start; see the install step below.
+        # What the setup action reads itself is settled by the two inputs
+        # that follow.
+        UV_NO_CONFIG: "1"
       with:
+        # The setup action looks for uv.toml and pyproject.toml in its
+        # working directory, which defaults to the workspace: the checkout of
+        # the repository under scan. It looks in this action's own directory
+        # instead, whatever it reads there.
+        working-directory: ${{ github.action_path }}
+        # An exact version, fixed here on purpose and bumped by hand: it is
+        # the uv every consumer runs. Without this input the setup action
+        # takes `required-version` from those files.
+        version: "0.13.6"
         # No cache: the cache-dependency-glob would have to resolve inside
         # the consumer's workspace, where this action's uv.lock does not
         # exist. A cold uv install of the gate is fast enough not to earn
@@ -135,22 +149,47 @@ runs:
 
     - name: Install sec-recon-agent from the action ref
       shell: bash
+      # Not the workspace, which is the checkout of the repository under
+      # scan: nothing in the script is relative to the current directory.
+      working-directory: ${{ github.action_path }}
       env:
         PYTHON_VERSION: ${{ inputs.python-version }}
         ACTION_PATH: ${{ github.action_path }}
+        # uv reads uv.toml and the [tool.uv] table of a pyproject.toml from
+        # the current directory. When this step ran in the workspace, a file
+        # committed there chose the package index, and with it the build
+        # backend the last line below fetches and runs: code execution in the
+        # gate's environment before the gate starts. No configuration file is
+        # read, wherever the step runs; every option uv needs is on the
+        # command lines.
+        UV_NO_CONFIG: "1"
+        # No cache either: a UV_CACHE_DIR exported earlier in the job cannot
+        # hand uv a prepared wheel. A step's env outranks $GITHUB_ENV.
+        UV_NO_CACHE: "1"
+        # Empty is unset to Python: a job-level PYTHONPATH that points at the
+        # workspace must not reach an interpreter uv starts for the build.
+        PYTHONPATH: ""
       # Dependencies install from the action ref's own uv.lock, hash-verified,
       # and the package itself goes in with --no-deps. Pinning the action then
-      # pins the whole tree, not only the gate's code: an unlocked
+      # pins the gate's code and every runtime dependency: an unlocked
       # `uv pip install "$ACTION_PATH"` re-resolved on every run, so an
       # upstream major (mcp 2.0 dropping FastMCP) broke every consumer of an
       # already-released tag, and a hijacked transitive release would have
-      # executed in their CI unreviewed. Residual: the build backend is still
-      # fetched unhashed by build isolation.
+      # executed in their CI unreviewed. Not pinned by the action ref: the
+      # build backend (hatchling and what it requires), which build isolation
+      # resolves from PyPI at install time with no hash, and the patch
+      # release of the interpreter `uv python install` picks. That is a
+      # supply-chain residual: the scanned repository has no say in where the
+      # backend comes from.
       run: |
         venv="$RUNNER_TEMP/sec-recon-gate-venv"
         reqs="$RUNNER_TEMP/sec-recon-gate-requirements.txt"
         uv python install "$PYTHON_VERSION"
-        uv venv --python "$PYTHON_VERSION" "$venv"
+        # --no-project: the venv's interpreter is the python-version input,
+        # and no pyproject.toml in the current directory has a say in it.
+        # --clear: a second use of the action in one job finds the first
+        # one's venv, and uv refuses to create over it without the flag.
+        uv venv --no-project --clear --python "$PYTHON_VERSION" "$venv"
         uv export --project "$ACTION_PATH" --frozen --no-dev --no-emit-project \
           --output-file "$reqs" > /dev/null
         uv pip install --python "$venv/bin/python" --require-hashes -r "$reqs"
@@ -182,6 +221,21 @@ runs:
           { echo "exit-code=2"; echo "verdict=fail"; } >> "$GITHUB_OUTPUT"
           exit 2
         fi
+        # This step stays in the workspace, the checkout of the repository
+        # under scan: sbom-path is relative to it. The gate takes a KEV or
+        # ExploitDB cache as fresh on its mtime, so the caches go in a
+        # directory this invocation creates, outside the workspace and under
+        # a name nobody could prepare: the gate reads only what it downloaded
+        # itself. Not a file the scanned repository committed, and nothing
+        # that was already in $RUNNER_TEMP (the runner empties it for each
+        # job, except what its user cannot delete).
+        # Set here, so a CHROMA_PERSIST_DIR on the calling step is overridden.
+        if ! cache="$(mktemp -d "$RUNNER_TEMP/sec-recon-gate-cache.XXXXXX")"; then
+          echo "sec-recon-gate: could not create the feed cache directory" >&2
+          { echo "exit-code=2"; echo "verdict=fail"; } >> "$GITHUB_OUTPUT"
+          exit 2
+        fi
+        export CHROMA_PERSIST_DIR="$cache/cve_index"
         args=(--fail-on "$FAIL_ON"
               --report "$out/gate-report.json"
               --sarif "$out/gate.sarif"
@@ -192,7 +246,12 @@ runs:
         # path even when spelled like an option (`sbom-path: --help` would
         # otherwise print the help and exit 0).
         args+=(-- "$SBOM_PATH")
-        "$RUNNER_TEMP/sec-recon-gate-venv/bin/sec-recon-gate" "${args[@]}"
+        # -I, isolated mode: the interpreter ignores PYTHONPATH and every
+        # other PYTHON* variable and keeps the current directory off sys.path.
+        # A job-level PYTHONPATH that points at the workspace is common in
+        # Python repositories; with the console script it let a committed
+        # sitecustomize.py run here and write the verdict itself.
+        "$RUNNER_TEMP/sec-recon-gate-venv/bin/python" -I -m sec_recon_agent.gate.cli "${args[@]}"
         code=$?
         # The contract is 0 / 1 / 2. A pass and a policy failure both write
         # the report before exiting, so a 0 or a 1 with no report is not a
