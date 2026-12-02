@@ -119,6 +119,7 @@ const GOVERNANCE_DOCS = [
   { slug: "owasp_llm_top10", label: "OWASP LLM Top 10" },
   { slug: "mitre_atlas", label: "MITRE ATLAS" },
   { slug: "iso_42001", label: "ISO/IEC 42001" },
+  { slug: "eu_ai_act", label: "EU AI Act" },
   { slug: "mcp_self_audit", label: "MCP self-audit" },
   { slug: "security_findings", label: "Security findings" },
 ];

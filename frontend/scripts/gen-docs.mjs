@@ -73,7 +73,7 @@ const EXTERNAL_ROUTE = { scorecard: "/scorecard" };
 const GROUPS = [
   { name: "Overview", slugs: ["readme"] },
   { name: "Engineering & operations", slugs: ["design", "tools", "evaluation", "running", "frontend", "contributing"] },
-  { name: "Governance & security", slugs: ["owasp_llm_top10", "mitre_atlas", "iso_42001", "mcp_self_audit", "security_findings", "security"] },
+  { name: "Governance & security", slugs: ["owasp_llm_top10", "mitre_atlas", "iso_42001", "eu_ai_act", "mcp_self_audit", "security_findings", "security"] },
   { name: "Narrative", slugs: ["case_study", "triage_walkthrough"] },
 ];
 
@@ -88,6 +88,7 @@ const NAV_LABEL = {
   owasp_llm_top10: "OWASP LLM Top 10",
   mitre_atlas: "MITRE ATLAS",
   iso_42001: "ISO 42001",
+  eu_ai_act: "EU AI Act",
   mcp_self_audit: "MCP self-audit",
   security_findings: "Security findings",
   security: "Security policy",
