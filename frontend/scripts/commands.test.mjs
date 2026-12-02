@@ -6,23 +6,17 @@
 //   npm run test:contracts
 
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 // commands.ts is written for the bundler: the "@/" alias, extensionless and
-// JSON imports, one .tsx icon. These hooks give Node the same resolution, so
-// the test reads the real registry instead of a copy of its predicates.
-const SRC = new URL("../src/", import.meta.url).href;
+// JSON imports, one .tsx icon. ts-resolve.mjs gives Node the same resolution
+// and the hook below loads the last two, so the test reads the real registry
+// instead of a copy of its predicates.
+import "./ts-resolve.mjs";
 
 registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const fromSrc = context.parentURL?.startsWith(SRC) && specifier.startsWith(".");
-    if (!specifier.startsWith("@/") && !fromSrc) return nextResolve(specifier, context);
-    const base = fromSrc ? new URL(specifier, context.parentURL).href : SRC + specifier.slice(2);
-    const url = [`${base}.ts`, `${base}.tsx`, base].find((candidate) => existsSync(new URL(candidate)));
-    return nextResolve(url ?? specifier, context);
-  },
   load(url, context, nextLoad) {
     if (url.endsWith(".json")) {
       const source = `export default ${readFileSync(new URL(url), "utf8")};`;

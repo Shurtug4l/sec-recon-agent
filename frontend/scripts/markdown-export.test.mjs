@@ -17,7 +17,10 @@ import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { unified } from "unified";
 
-import { reportToMarkdown, unfence } from "../src/lib/markdown-export.ts";
+// markdown-export.ts imports its sibling the bundler's way, with no extension.
+import "./ts-resolve.mjs";
+
+const { reportToMarkdown, unfence } = await import("../src/lib/markdown-export.ts");
 
 const processor = unified()
   .use(remarkParse)
@@ -198,6 +201,70 @@ test("references come from the ids, whatever the report says", () => {
   assert.ok(md.includes("https://nvd.nist.gov/vuln/detail/CVE-2021-41773"));
   assert.ok(md.includes("https://attack.mitre.org/techniques/T1059/001/"));
   assert.ok(md.includes("https://attack.mitre.org/mitigations/M1038/"));
+});
+
+// The consistency statement /r shows under the verdict (src/lib/ssvc-rules.ts,
+// covered in ssvc-rules.test.mjs): a shared export carries the same words.
+const sharedWith = (change) => {
+  const copy = structuredClone(REPORT);
+  change(copy);
+  return reportToMarkdown(copy, undefined, { shared: true });
+};
+const STATEMENTS = ["signals in this link", "this link's own signals"];
+
+test("a live export says nothing about a link's signals", () => {
+  const md = reportToMarkdown(REPORT);
+  for (const words of STATEMENTS) assert.equal(md.includes(words), false);
+});
+
+test("a shared export states whether the verdict matches the link's own signals", () => {
+  // REPORT's verdict is mixed, with one signal the server took from the report:
+  // that is compared like any other verdict.
+  const consistent = sharedWith((r) => (r.ssvc.rule = "ransomware"));
+  assert.ok(consistent.includes("**Consistent with the signals in this link.**"));
+
+  const downgraded = sharedWith((r) => {
+    r.ssvc.decision = "Track";
+    r.ssvc.rule = "baseline";
+  });
+  assert.ok(downgraded.includes("**Dangerous mismatch: the claimed verdict is lower than this link's own signals give.**"));
+  assert.ok(
+    downgraded.includes(
+      "gives Act (rule ransomware, driven by CVE-2021-41773), which is more urgent than the claimed Track.",
+    ),
+  );
+
+  // A driver the report does not list, above what the listed CVE gives.
+  const undetermined = sharedWith((r) => {
+    Object.assign(r.cves[0], {
+      exploits_public: false,
+      in_kev_catalog: false,
+      known_ransomware_use: null,
+      epss_probability: 0.01,
+      epss_percentile: 0.2,
+      cvss_v3_score: 5.0,
+    });
+    r.ssvc.driving_cve = "CVE-2024-3094";
+  });
+  assert.ok(undetermined.includes("**The signals in this link do not determine the verdict.**"));
+});
+
+test("a shared export with no verdict still carries the statement", () => {
+  const html = render(sharedWith((r) => (r.ssvc = null)));
+  assert.ok(html.includes("<h2>SSVC verdict</h2>"));
+  assert.ok(html.includes("<strong>The signals in this link do not determine the verdict.</strong>"));
+});
+
+test("the statement is one paragraph, whatever the link claims as its rule", () => {
+  const baseline = render(sharedWith(() => {}));
+  for (const [name, payload] of Object.entries(PAYLOADS)) {
+    const html = render(sharedWith((r) => (r.ssvc.rule = payload)));
+    assert.equal(count(html, "img"), 0, name);
+    assert.doesNotMatch(html, /href="[^"]*evil\.example/, name);
+    for (const tag of ["h2", "hr", "table", "pre", "ol", "p", "strong"]) {
+      assert.equal(count(html, tag), count(baseline, tag), `<${tag}> from ${name}`);
+    }
+  }
 });
 
 test("unfence reads the marker the backend writes, and the older bare one", () => {

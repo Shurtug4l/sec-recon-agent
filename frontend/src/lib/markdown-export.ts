@@ -20,6 +20,7 @@ import type {
   SsvcAssessment,
   FeedStatus,
 } from "./types";
+import { checkSharedVerdict, describeSharedVerdict } from "./ssvc-rules";
 
 // The markers carry a per-process id (mcp_server/security.py); the bare form is
 // what reports captured before the id still hold.
@@ -145,16 +146,27 @@ function renderTechnique(t: AttackTechnique): string {
   return lines.join("\n");
 }
 
-function renderSsvc(ssvc: SsvcAssessment, shared: boolean): string {
+// The statement /r shows under the verdict, in the same words.
+function sharedVerdictLine(report: TriageReport): string {
+  const note = describeSharedVerdict(checkSharedVerdict(report));
+  return `**${mdInline(note.title)}** ${mdInline(note.text)}`;
+}
+
+// `sharedLine`: set on a shared report, where the verdict is the link's claim.
+function renderSsvc(ssvc: SsvcAssessment, sharedLine: string | null): string {
   const lines: string[] = [];
   lines.push("## SSVC verdict");
   lines.push("");
   lines.push(
-    shared
+    sharedLine
       ? "_As written in the shared link: a claim, not a verdict this site computed._"
       : "_Deterministic prioritization, computed server-side from the collected signals (not the LLM)._",
   );
   lines.push("");
+  if (sharedLine) {
+    lines.push(sharedLine);
+    lines.push("");
+  }
   lines.push(`- **Decision**: ${mdInline(ssvc.decision)}`);
   lines.push(`- **Rule**: ${mdInline(ssvc.rule)}`);
   if (ssvc.driving_cve) {
@@ -247,7 +259,8 @@ function renderProvenance(shared: boolean): string {
 }
 
 // `shared`: the report came from a /r permalink. The export then says so up
-// front, swaps the deterministic SSVC and grounding lines for claims and
+// front, swaps the deterministic SSVC and grounding lines for claims, states
+// whether the verdict matches the link's own CVE fields and
 // closes the provenance lanes with a note,
 // so a forged link cannot be laundered into an authoritative-looking file.
 export function reportToMarkdown(
@@ -275,8 +288,12 @@ export function reportToMarkdown(
   }
   lines.push("");
 
+  const sharedLine = shared ? sharedVerdictLine(report) : null;
   if (report.ssvc) {
-    lines.push(renderSsvc(report.ssvc, shared));
+    lines.push(renderSsvc(report.ssvc, sharedLine));
+  } else if (sharedLine) {
+    // No verdict in the link: the section holds the statement alone.
+    lines.push("## SSVC verdict", "", sharedLine, "");
   }
 
   lines.push("## Summary");
