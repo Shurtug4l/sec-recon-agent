@@ -247,7 +247,8 @@ function renderProvenance(shared: boolean): string {
 }
 
 // `shared`: the report came from a /r permalink. The export then says so up
-// front and swaps every "deterministic, server-computed" line for a claim,
+// front, swaps the deterministic SSVC and grounding lines for claims and
+// closes the provenance lanes with a note,
 // so a forged link cannot be laundered into an authoritative-looking file.
 export function reportToMarkdown(
   report: TriageReport,

@@ -27,6 +27,7 @@ frontend/src/
 │   ├── docs/page.tsx            # in-app docs: doc rail + rendered panel + on-page TOC + search
 │   ├── guide/page.tsx           # master-detail explainer: hash-driven rail + one panel at a time
 │   ├── r/page.tsx               # shared-report viewer: decodes a report from the URL fragment
+│   ├── r/error.tsx              # error boundary: a link the view cannot render reads "Could not read"
 │   ├── globals.css              # Tailwind directives + the dual-theme CSS-variable tokens
 │   └── api/
 │       ├── triage/route.ts      # SSE proxy to http://agent-api:8000/v1/triage
@@ -75,6 +76,8 @@ frontend/src/
     ├── scorecard.ts             # aggregations for /scorecard, mirrors eval/metrics.py
     ├── markdown-export.ts       # TriageReport -> Markdown / JSON download helpers
     ├── permalink.ts             # gzip+base64url a {query, report} envelope into a URL fragment
+    ├── shared-report.ts         # decodes a /r fragment as untrusted input: caps + field-by-field validation
+    ├── external-link.ts         # host allowlist for report reference links (NVD, MITRE ATT&CK)
     ├── commands.ts              # static 61-command registry for the palette
     ├── guide-data.ts            # guide SECTIONS (sections + external refs), shared with the palette
     ├── audit.ts                 # loads /v1/audit (demo audit.json snapshot or /api/audit proxy)
@@ -193,7 +196,7 @@ Four additions make the report explain itself rather than assert a verdict:
 Every report card carries three exports plus a share link, all client-side with zero new dependencies:
 
 - **Export .md** builds a Markdown document (severity / confidence header, summary, recommended action, per-CVE details with KEV / ransomware / EPSS, ATT&CK techniques with mitigations, the grounding verification, the full reasoning chain) and triggers a browser download (`lib/markdown-export.ts`). No backend route. Free text is escaped and reference URLs are derived from the validated ids, so model-written Markdown cannot auto-fetch an image in a preview or forge a section.
-- **Raw JSON** downloads the `TriageReport` as returned, verdict and coverage included.
+- **Raw JSON** downloads the `TriageReport` as returned, verdict and coverage included. On `/r` the file is not a bare report: it is wrapped as `{"source": "shared-permalink-unverified", "report": ...}`, which the `sec-recon-export` CLI refuses.
 - **Export PDF** calls `window.print()` with an `@media print` stylesheet in `globals.css` that scopes visibility to the report block, hides the chrome, and forces an A4 light-on-white layout; the user picks "Save as PDF" in the system dialog. Native multi-page.
 - **Copy link** gzip-encodes a `{v, query, report}` envelope into the URL fragment (`lib/permalink.ts`); `/r` decodes it locally and shows the originating query above the report (P8), so a shared verdict carries what was asked. The decode is backward-compatible: a pre-envelope link (a bare `TriageReport`) is detected by shape and still renders, without a query block. The query is capped (`SHARED_QUERY_MAX`, truncation marked) so a large SBOM/Nmap query never sinks an otherwise-shareable report. The fragment never reaches a server; past the size cap the whole link falls back to suggesting the JSON export. Reading a link treats it as hostile input (`lib/shared-report.ts`): the fragment and the decompressed size are capped, decompression streams with a byte counter so a gzip bomb aborts, and the report is rebuilt field by field against a mirror of `agent/schema.py`. Anything else lands on the "Could not read" state. `npm run test:contracts` pins this in CI. The minted URL is basePath-aware (`NEXT_PUBLIC_BASE_PATH`), so links copied on the Pages demo point inside the project sub-path.
 
