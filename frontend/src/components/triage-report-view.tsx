@@ -37,6 +37,7 @@ import {
 } from "@/components/ui/collapsible";
 import { Separator } from "@/components/ui/separator";
 import { InfoTip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { DEMO_MODE } from "@/demo/config";
 import { downloadJson, downloadMarkdown, reportToMarkdown, unfence } from "@/lib/markdown-export";
 import { allowedHref } from "@/lib/external-link";
 import { buildPermalink } from "@/lib/permalink";
@@ -504,6 +505,16 @@ export function TriageReportView({
   );
 }
 
+// Where a shared report sends the reader for a real result. The static demo
+// replays recorded runs, so there "run the triage" would promise a computation
+// that never happens.
+const SHARED_NOTE_NEXT_STEP = DEMO_MODE
+  ? "This demo replays recorded runs and computes nothing: run the triage on a live deployment for a computed result."
+  : "Run the triage yourself for a result this deployment computed.";
+const SHARED_GLOSS_NEXT_STEP = DEMO_MODE
+  ? ". This demo replays recorded runs, so re-running the triage here computes nothing: only a live deployment computes a result."
+  : ": re-run the triage to get a result this deployment computed.";
+
 // Rendered inside #printable-report so it travels with the PDF: on /r the
 // whole report came from the link, and the print stylesheet hides the
 // interactive chips that carry the per-stamp "not verified" labels.
@@ -517,8 +528,8 @@ function SharedReportNote() {
       <p className="leading-relaxed">
         <span className="font-medium">Unverified content.</span> This report was decoded
         from a shared link. Anyone can write one, and this site did not produce or check
-        it: the SSVC verdict and the grounding assessment are claims. Run the triage
-        yourself for a result this deployment computed.
+        it: the SSVC verdict and the grounding assessment are claims.{" "}
+        {SHARED_NOTE_NEXT_STEP}
       </p>
     </div>
   );
@@ -567,7 +578,7 @@ function ExternalRef({
 function SharedClaimChip({ subject, plain = false }: { subject: string; plain?: boolean }) {
   const className =
     "rounded border border-warning/60 px-1.5 py-0.5 font-mono text-[10px] normal-case tracking-normal text-foreground";
-  const gloss = `This ${subject} was read from the shared link, not computed by this site. Anyone can write a permalink, so treat it as a claim: re-run the triage to get a result this deployment computed.`;
+  const gloss = `This ${subject} was read from the shared link, not computed by this site. Anyone can write a permalink, so treat it as a claim${SHARED_GLOSS_NEXT_STEP}`;
   if (plain) {
     return (
       <span className={className} title={gloss}>
