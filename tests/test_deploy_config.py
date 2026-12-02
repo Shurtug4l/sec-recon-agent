@@ -10,12 +10,17 @@ operator-facing documentation of it.
 
 from pathlib import Path
 
+import pytest
 import yaml
 from _pytest.monkeypatch import MonkeyPatch
+from pydantic import SecretStr, ValidationError
 
 from sec_recon_agent.config import DEFAULT_MCP_ALLOWED_HOSTS, settings
 
 ROOT = Path(__file__).resolve().parents[1]
+
+OUTBOUND_SECRETS = ("anthropic_api_key", "nvd_api_key", "github_token")
+SECRET_SETTINGS = (*OUTBOUND_SECRETS, "mcp_auth_token")
 
 
 def _compose_env(service: str) -> dict[str, str]:
@@ -101,3 +106,67 @@ def test_run_bounds_are_disabled_only_by_an_explicit_off() -> None:
     tuned = Settings(_env_file=None, agent_tool_calls_limit="12", triage_deadline_seconds="45.5")
     assert tuned.agent_tool_calls_limit == 12
     assert tuned.triage_deadline_seconds == 45.5
+
+
+@pytest.mark.parametrize(
+    ("name", "blank"),
+    [
+        *((name, "") for name in SECRET_SETTINGS),
+        *((name, "   ") for name in OUTBOUND_SECRETS),
+    ],
+)
+def test_blank_secret_loads_as_unset(monkeypatch: MonkeyPatch, name: str, blank: str) -> None:
+    """action.yml and compose forward an unset secret as "". Loaded as a set
+    value it is used as a credential: an empty bearer to GitHub, an empty
+    apiKey to NVD."""
+    from sec_recon_agent.config import Settings
+
+    monkeypatch.setenv(name.upper(), blank)
+    assert getattr(Settings(_env_file=None), name) is None
+
+
+@pytest.mark.parametrize("whitespace", ["   ", "\n"])
+def test_whitespace_only_mcp_auth_token_refuses_to_load(
+    monkeypatch: MonkeyPatch, whitespace: str
+) -> None:
+    """Empty means the transport runs open. Whitespace is a typo or a
+    templating slip: read as unset it would switch the bearer gate off
+    without a word, so the process refuses to start instead."""
+    from sec_recon_agent.config import Settings
+
+    monkeypatch.setenv("MCP_AUTH_TOKEN", whitespace)
+    with pytest.raises(ValidationError, match="leave it empty to run the MCP server open"):
+        Settings(_env_file=None)
+
+
+def test_blank_secrets_in_a_dotenv_file_load_as_unset(
+    monkeypatch: MonkeyPatch, tmp_path: Path
+) -> None:
+    """`cp .env.example .env` is the documented local setup, and the example
+    ships these variables blank."""
+    from sec_recon_agent.config import Settings
+
+    for name in (*SECRET_SETTINGS, "log_level"):
+        monkeypatch.delenv(name.upper(), raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        'ANTHROPIC_API_KEY=\nNVD_API_KEY="   "\nGITHUB_TOKEN=\nMCP_AUTH_TOKEN=\n'
+        "LOG_LEVEL=from-dotenv\n",
+        encoding="utf-8",
+    )
+
+    loaded = Settings(_env_file=env_file)
+
+    assert loaded.log_level == "from-dotenv"  # the file was read
+    for name in SECRET_SETTINGS:
+        assert getattr(loaded, name) is None
+
+
+@pytest.mark.parametrize("name", SECRET_SETTINGS)
+def test_non_blank_secret_keeps_its_value(monkeypatch: MonkeyPatch, name: str) -> None:
+    from sec_recon_agent.config import Settings
+
+    monkeypatch.setenv(name.upper(), "s3cret")
+    loaded = getattr(Settings(_env_file=None), name)
+    assert isinstance(loaded, SecretStr)
+    assert loaded.get_secret_value() == "s3cret"
