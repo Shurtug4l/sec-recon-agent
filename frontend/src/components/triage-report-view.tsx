@@ -41,6 +41,11 @@ import { DEMO_MODE } from "@/demo/config";
 import { downloadJson, downloadMarkdown, reportToMarkdown, unfence } from "@/lib/markdown-export";
 import { allowedHref } from "@/lib/external-link";
 import { buildPermalink } from "@/lib/permalink";
+import {
+  checkSharedVerdict,
+  describeSharedVerdict,
+  type SharedVerdictNote,
+} from "@/lib/ssvc-rules";
 import { cn } from "@/lib/utils";
 import type {
   FeedStatus,
@@ -211,6 +216,8 @@ export function TriageReportView({
   const [groundingOpen, setGroundingOpen] = useState(
     () => report.grounding?.status === "suspect",
   );
+  // A live verdict is the server's and gets no second opinion from the browser.
+  const verdictNote = shared ? describeSharedVerdict(checkSharedVerdict(report)) : null;
 
   function handleShowGrounding() {
     setGroundingOpen(true);
@@ -265,12 +272,15 @@ export function TriageReportView({
       {shared && <SharedReportNote />}
       <Card className="border-2 border-primary/20">
         <CardHeader className="space-y-3">
-          {report.ssvc && (
+          {report.ssvc ? (
             <SsvcVerdict
               ssvc={report.ssvc}
               shared={shared}
               driverListed={report.cves.some((c) => c.cve_id === report.ssvc?.driving_cve)}
+              verdictNote={verdictNote}
             />
+          ) : (
+            verdictNote && <SharedVerdictCheckNote note={verdictNote} />
           )}
           <div className="flex flex-wrap items-center gap-2">
             <Badge
@@ -535,6 +545,45 @@ function SharedReportNote() {
   );
 }
 
+// Only a mismatch is colored, and no tone carries a success mark: a link that
+// agrees with itself is still a claim.
+const VERDICT_NOTE_META: Record<
+  SharedVerdictNote["tone"],
+  { icon: typeof AlertTriangle; boxClass: string; iconClass: string }
+> = {
+  neutral: {
+    icon: CircleDashed,
+    boxClass: "border-border bg-muted/40 text-xs",
+    iconClass: "text-muted-foreground",
+  },
+  warning: {
+    icon: AlertTriangle,
+    boxClass: "border-warning/40 bg-warning/10 text-sm",
+    iconClass: "text-warning",
+  },
+  danger: {
+    icon: AlertTriangle,
+    boxClass: "border-destructive/50 bg-destructive/10 text-sm",
+    iconClass: "text-destructive",
+  },
+};
+
+// On /r only: what the fixed rule table gives for the CVE fields the link
+// carries, next to the verdict the link claims (lib/ssvc-rules.ts). Rendered
+// inside #printable-report, so it travels with the PDF.
+function SharedVerdictCheckNote({ note }: { note: SharedVerdictNote }) {
+  const meta = VERDICT_NOTE_META[note.tone];
+  const Icon = meta.icon;
+  return (
+    <div role="note" className={cn("flex items-start gap-2 rounded-lg border p-3", meta.boxClass)}>
+      <Icon className={cn("mt-0.5 h-4 w-4 shrink-0", meta.iconClass)} aria-hidden="true" />
+      <p className="leading-relaxed">
+        <span className="font-medium">{note.title}</span> {note.text}
+      </p>
+    </div>
+  );
+}
+
 // A report URL as a link only when it points at an allowed reference host
 // (lib/external-link.ts); otherwise the label renders as plain text, so a
 // model-written or permalink-forged URL never becomes an off-site link here.
@@ -605,10 +654,12 @@ function SsvcVerdict({
   ssvc,
   shared,
   driverListed,
+  verdictNote,
 }: {
   ssvc: SsvcAssessment;
   shared: boolean;
   driverListed: boolean;
+  verdictNote: SharedVerdictNote | null;
 }) {
   const meta = SSVC_META[ssvc.decision];
   const Icon = meta.icon;
@@ -667,6 +718,9 @@ function SsvcVerdict({
           );
         })}
       </div>
+      {/* Above the rationale: on /r that text is the link's, and it must not
+          get to argue against the note before the reader reaches it. */}
+      {verdictNote && <SharedVerdictCheckNote note={verdictNote} />}
       <div className="flex items-start gap-2">
         <Icon className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
         <div className="space-y-0.5">
@@ -696,7 +750,9 @@ function SsvcVerdict({
                     >
                       {ssvc.driving_cve}
                     </ExternalRef>
-                    {" (flagged by the tools, not in the report's CVE list)"}
+                    {shared
+                      ? " (the link says the tools flagged it; not in the report's CVE list)"
+                      : " (flagged by the tools, not in the report's CVE list)"}
                   </>
                 )}
               </>
