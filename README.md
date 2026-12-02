@@ -29,7 +29,7 @@ steps:
   - uses: actions/checkout@v7
   - uses: anchore/sbom-action@v0.24.0
     with: { path: ., format: cyclonedx-json, output-file: sbom.cdx.json, upload-artifact: false }
-  - uses: Shurtug4l/sec-recon-agent@v0.1.5
+  - uses: Shurtug4l/sec-recon-agent@v0.1.6
     with:
       sbom-path: sbom.cdx.json
       fail-on: act # act | attend | track-star | never
@@ -49,7 +49,7 @@ Exit `2` covers an unreadable or unusable SBOM, more than 10,000 components, a d
 Without `strict` a partially scanned document passes. The summary line gives the gap total and counts the skipped components per reason. The JSON report lists each skipped component with its reason and each finding's feed coverage, and counts rejected entries and truncated advisory lists. `github-token` adds GitHub code search to the exploit check. The Actions token is rate-limited there, so those lookups can error, count as gaps and, under `strict`, fail the gate; the snippet leaves the line commented out. This repository's own scan, which runs without the token, printed on `main` on 2026-12-02:
 
 ```
-gate PASS (fail-on act): 4 findings across 393/413 components; SSVC Attend; skipped: no_ecosystem=2, unsupported_ecosystem=18; coverage gaps: 20
+gate PASS (fail-on act): 4 findings across 396/416 components; SSVC Attend; skipped: no_ecosystem=2, unsupported_ecosystem=18; coverage gaps: 20
 ```
 
 The same gate runs from a clone of this repository, after `uv sync`:
@@ -59,12 +59,13 @@ uv run sec-recon-gate sbom.json --sarif gate.sarif --openvex gate.vex.json --rep
 uv run sec-recon-gate requirements.txt --fail-on attend --strict
 ```
 
-Known limits at v0.1.5, fixed on `main` and due in the next release:
+Upgrade from v0.1.5 or earlier: v0.1.6 fixes three issues that affect every earlier release.
 
-- An omitted `github-token` reaches the gate as a blank token, so the exploit lookup errors on every finding where it should read `degraded`. The same scan at v0.1.5 printed `SSVC Track*` and 24 gaps: the errors hid the public exploit that makes one finding Attend ([#315](https://github.com/Shurtug4l/sec-recon-agent/issues/315)).
-- The gate and the action's install step take feed caches, `.env` and uv configuration from the scanned checkout, so a pull request can steer the verdict or run code in the step ([#321](https://github.com/Shurtug4l/sec-recon-agent/pull/321)). The install also fetches the build backend from PyPI with no hash ([#323](https://github.com/Shurtug4l/sec-recon-agent/pull/323)). Until you upgrade, [docs/running.md](docs/running.md#sbom-gate) has a step-level workaround and its limits.
+- The gate and the action's install step took feed caches, `.env` and uv configuration from the scanned checkout, so a pull request could steer the verdict or run code in the step ([#321](https://github.com/Shurtug4l/sec-recon-agent/pull/321)).
+- The install fetched the build backend from PyPI with no hash ([#323](https://github.com/Shurtug4l/sec-recon-agent/pull/323)).
+- An omitted `github-token` reached the gate as a blank token, so the exploit lookup errored on every finding where it should read `degraded`. This repository's own scan printed `SSVC Track*` and 24 gaps at v0.1.5: the errors hid the public exploit that makes one finding Attend ([#315](https://github.com/Shurtug4l/sec-recon-agent/issues/315)).
 
-The gate is checked against syft CycloneDX output (this repository's own scan) and hand-written fixtures; Trivy and cdxgen CycloneDX output and syft SPDX output are not yet verified. The full contract, including what changed from v0.1.4, is in [docs/running.md](docs/running.md#sbom-gate).
+Known limit at v0.1.6: the gate is checked against syft CycloneDX output (this repository's own scan) and hand-written fixtures; Trivy and cdxgen CycloneDX output and syft SPDX output are not yet verified. The full contract, including what changed from v0.1.4 and v0.1.5 and a workaround for pinned older tags, is in [docs/running.md](docs/running.md#sbom-gate).
 
 ## Run the triage agent
 
@@ -249,7 +250,7 @@ The threat model in [docs/design.md](docs/design.md#threat-model) maps each HIGH
 
 ## Testing
 
-At v0.1.5 the suite holds 1,378 tests: 1,375 fast and 3 slow ChromaDB round-trip tests. Feed calls are mocked and none bills an LLM. The first run that collects `tests/mcp_server/tools/test_cve_search.py`, fast suite included, downloads ChromaDB's ONNX embedder (about 80 MB). CI runs the fast suite on Python 3.12, 3.13 and 3.14, the last because the runtime images are built on `python:3.14-slim`. Coverage has a 70% floor.
+At v0.1.6 the suite holds 1,496 tests: 1,493 fast and 3 slow ChromaDB round-trip tests. Feed calls are mocked and none bills an LLM. The first run that collects `tests/mcp_server/tools/test_cve_search.py`, fast suite included, downloads ChromaDB's ONNX embedder (about 80 MB). CI runs the fast suite on Python 3.12, 3.13 and 3.14, the last because the runtime images are built on `python:3.14-slim`. Coverage has a 70% floor.
 
 ```bash
 make test                        # full suite (includes the 3 slow tests)
