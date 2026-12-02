@@ -1,6 +1,6 @@
 # Running and deployment
 
-Operator reference: the no-Docker development path, API authentication and rate limiting, MCP transport auth, and the observability endpoints. The default Docker path is in the [README quick start](../README.md#quick-start).
+Operator reference: the no-Docker development path, API authentication and rate limiting, MCP transport auth, the SBOM gate contract, and the observability endpoints. The default Docker path is in the [README](../README.md#run-the-triage-agent).
 
 ## Without Docker (for development)
 
