@@ -276,7 +276,7 @@ The full `GateReport` JSON (findings, per-feed coverage, skipped components, agg
 
 ### As a GitHub Action
 
-The gate ships as a composite action at the repository root; the action ref is the package source and its `uv.lock` is the dependency source (installed with `--require-hashes`), so pinning the action pins the gate's code and every runtime dependency. Not pinned by the ref: the build backend (hatchling and what it requires), which uv resolves from PyPI when it builds the package, with no hash. That is a supply-chain residual, not something the scanned repository can steer.
+The gate ships as a composite action at the repository root; the action ref is the package source and its `uv.lock` is the dependency source (installed with `--require-hashes`), so pinning the action pins the gate's code and every runtime dependency. The build backend comes from the same lock: the `build` dependency group pins hatchling, the action installs it with `--require-hashes` and builds the package with `--no-build-isolation --offline`, so nothing is resolved at install time; the backend stays in the gate's venv, never imported by the gate. Releases through v0.1.5 fetched the backend from PyPI with no hash on every run.
 
 Use `v0.1.2` or later. `v0.1.1` and `v0.1.0` installed their dependencies unlocked and no longer start: the resolver now picks mcp 2.x, where `FastMCP` does not exist.
 
