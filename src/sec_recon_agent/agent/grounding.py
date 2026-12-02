@@ -12,12 +12,12 @@ the one claim that fails toward caution:
   `in_kev_catalog=False` with no kev_check call is the honest default, not a
   fabrication; `in_kev_catalog=True` with no supporting kev_check return is.
 - Listing a CVE claims it exists, and only a return that proves it backs the
-  claim: an NVD record (cve_lookup, patch_lookup), an OSV id or alias, a
-  search candidate, a KEV entry, an EPSS score. An id a tool was merely asked
-  about, or one sitting in raw SBOM, Nmap or query text, is not backed. So a
-  real CVE none of those returns covered (NVD down, not in KEV, no EPSS
-  score yet) reads UNBACKED: exports assert on this claim, and a wrong
-  `affected` costs more than a withheld one.
+  claim: an NVD record that is not Rejected (cve_lookup, patch_lookup), an
+  OSV id or alias, a search candidate, a KEV entry, an EPSS score. An id a
+  tool was merely asked about, or one sitting in raw SBOM, Nmap or query
+  text, is not backed. So a real CVE none of those returns covered (NVD
+  down, not in KEV, no EPSS score yet) reads UNBACKED: exports assert on
+  this claim, and a wrong `affected` costs more than a withheld one.
 - MISMATCH fires in both directions once evidence exists: downplaying a
   tool-confirmed signal contradicts the trajectory just as much as inflating.
 - Leaving a CVE out is a claim too, once the tools flagged it Attend or higher

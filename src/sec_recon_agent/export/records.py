@@ -117,6 +117,18 @@ def cve_grounding(report: TriageReport, cve_id: str) -> CveGrounding:
         return CveGrounding(
             "unverified", "Not verified: grounding could not run on this report.", False
         )
+    # An id as long as the subject cap, or longer, can share its subject with
+    # another id of the report, so the listed findings may be the other's. On
+    # a capped stamp, where this id's own cve_id finding may be the one cut,
+    # nothing tells the two apart: nothing listed is read as this id's, flags
+    # included. Shorter ids are their own subject.
+    if grounding.truncated and len(cve_id) >= GROUNDING_SUBJECT_MAX:
+        return CveGrounding(
+            "unverified",
+            "Not verified: the grounding findings were truncated and an id this long"
+            " can share them with another.",
+            False,
+        )
     # The verifier cuts subjects to the cap; compare on the same prefix.
     wanted = cve_id.upper()[:GROUNDING_SUBJECT_MAX]
     on_cve = [claim for claim in grounding.findings if claim.subject.upper() == wanted]
@@ -127,11 +139,6 @@ def cve_grounding(report: TriageReport, cve_id: str) -> CveGrounding:
     # The id surfaced only in a tool return that would not parse: nothing
     # backs it, and that content is not evidence (fenced or upstream prose).
     unreadable = any(claim.status is GroundingClaimStatus.UNVERIFIABLE for claim in on_identity)
-    # An id as long as the subject cap, or longer, can share its subject with
-    # another id of the report, so the listed findings may be the other's. On
-    # a capped stamp, where this id's own cve_id finding may be the one cut,
-    # nothing tells the two apart. Shorter ids are their own subject.
-    ambiguous = grounding.truncated and len(cve_id) >= GROUNDING_SUBJECT_MAX
     if flags:
         # A report that repeats a CVE repeats its findings; name each once.
         named = list(dict.fromkeys(f"{claim.field} {claim.status.value}" for claim in flags))
@@ -140,12 +147,7 @@ def cve_grounding(report: TriageReport, cve_id: str) -> CveGrounding:
         note = f"Grounding flagged this CVE: {shown}{more}."
         if unreadable:
             note += " Its id is not verified: grounding could not read the tool output naming it."
-        elif ambiguous and not on_identity:
-            note += (
-                " Its id is not verified: the findings were truncated and an id this long"
-                " can share them with another."
-            )
-        return CveGrounding("flagged", note, not on_identity and not ambiguous)
+        return CveGrounding("flagged", note, not on_identity)
     if unreadable:
         return CveGrounding(
             "unverified",
@@ -159,7 +161,7 @@ def cve_grounding(report: TriageReport, cve_id: str) -> CveGrounding:
     # tests/agent/test_grounding.py: a CVE's cve_id finding is emitted before
     # its signal findings and the cap cuts from the end, so the identity
     # finding, had there been one, would be listed too.
-    if grounding.truncated and (not on_cve or ambiguous):
+    if grounding.truncated and not on_cve:
         return CveGrounding(
             "unverified", "Not verified: the grounding findings were truncated.", False
         )

@@ -150,7 +150,7 @@ def _main(argv: list[str] | None) -> int:
         action="store_true",
         help=(
             "also fail the gate on coverage gaps: components that were not scanned, "
-            "SBOM entries the parser rejected, advisory lists OSV truncated, "
+            "SBOM entries the parser rejected, incomplete advisory lists, "
             "enrichment feeds that errored"
         ),
     )

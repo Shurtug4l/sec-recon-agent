@@ -36,6 +36,7 @@ from sec_recon_agent.mcp_server.models import (
     EpssStatus,
     ExploitCheck,
     KevCheck,
+    NvdVulnStatus,
     OsvScanResult,
     PatchAvailability,
 )
@@ -70,7 +71,8 @@ class Evidence:
     # from cve_lookup or patch_lookup, an OSV id or alias, a search candidate,
     # a KEV entry, an EPSS score). kev_check and epss_score also succeed with
     # no entry, and exploit_check answers for any id: those mention without
-    # proving.
+    # proving. So does an NVD record marked Rejected: NVD keeps answering for
+    # a withdrawn id.
     mentioned_cve_ids: set[str] = field(default_factory=set)
     proven_cve_ids: set[str] = field(default_factory=set)
     unparsed: dict[str, list["ToolInvocation"]] = field(default_factory=dict)
@@ -130,7 +132,9 @@ def _index_content(evidence: Evidence, invocation: "ToolInvocation") -> None:
     if tool == "cve_lookup":
         detail = CVEDetail.model_validate(content)
         evidence.cve_details.setdefault(detail.cve_id.upper(), []).append(detail)
-        proven.add(detail.cve_id.upper())
+        evidence.mentioned_cve_ids.add(detail.cve_id.upper())
+        if detail.vuln_status is not NvdVulnStatus.REJECTED:
+            proven.add(detail.cve_id.upper())
     elif tool == "kev_check":
         kev = KevCheck.model_validate(content)
         evidence.kev.setdefault(kev.cve_id.upper(), []).append(kev)
@@ -150,7 +154,9 @@ def _index_content(evidence: Evidence, invocation: "ToolInvocation") -> None:
     elif tool == "patch_lookup":
         # The tool raises CveNotFoundError when NVD has no record for the id.
         patch = PatchAvailability.model_validate(content)
-        proven.add(patch.cve_id.upper())
+        evidence.mentioned_cve_ids.add(patch.cve_id.upper())
+        if patch.vuln_status is not NvdVulnStatus.REJECTED:
+            proven.add(patch.cve_id.upper())
     elif tool == "osv_lookup":
         osv = OsvScanResult.model_validate(content)
         for vuln in osv.vulnerabilities:
