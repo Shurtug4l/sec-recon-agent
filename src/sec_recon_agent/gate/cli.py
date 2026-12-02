@@ -28,6 +28,7 @@ that left no report file to 2.
 import argparse
 import asyncio
 import json
+import os
 import sys
 from collections import Counter
 from datetime import UTC, datetime
@@ -98,13 +99,37 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _main(argv: list[str] | None) -> int:
+    # Before the imports below: they load sec_recon_agent.config, which reads
+    # this once, at import, and then takes neither a .env nor a default cache
+    # location from the current directory, where the scanned repository's
+    # files are. The name is config.GATE_PROCESS_ENV, spelled out because
+    # importing it would load the settings first.
+    os.environ["SEC_RECON_GATE_PROCESS"] = "1"
+    # The tool modules register on the FastMCP instance, which is built when
+    # they are imported and whose own settings class loads .env from the
+    # current directory as well.
+    from mcp.server.fastmcp.server import Settings as FastMcpSettings
+
+    FastMcpSettings.model_config["env_file"] = None
+
     # Imported here, under main()'s catch-all: these pull in the whole tool
     # chain, and a dependency that fails to import must exit 2, not leave a
     # traceback and the exit 1 that means "policy failure".
+    from sec_recon_agent import config
     from sec_recon_agent.export.openvex import DEFAULT_AUTHOR, ProductIdentityError
     from sec_recon_agent.gate.render import gate_to_openvex, gate_to_sarif, openvex_excluded
     from sec_recon_agent.gate.runner import OsvRefusedEveryLookupError, run_gate
     from sec_recon_agent.mcp_server.errors import KevError, OsvError, SbomError
+
+    # The marker only works on the first import of the settings. A program
+    # that imported them before calling main() holds the stack's: .env and
+    # ./data from the current directory. Gating on those is what this
+    # function exists to prevent, so it stops here.
+    if not config.LOADED_AS_GATE:
+        raise RuntimeError(
+            "the settings were loaded before the gate isolated its process; "
+            "run sec-recon-gate as its own process"
+        )
 
     parser = argparse.ArgumentParser(
         prog="sec-recon-gate",
