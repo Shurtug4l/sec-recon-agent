@@ -140,7 +140,7 @@ runs:
         # An exact version, fixed here on purpose and bumped by hand: it is
         # the uv every consumer runs. Without this input the setup action
         # takes `required-version` from those files.
-        version: "0.13.6"
+        version: "0.13.10"
         # No cache: the cache-dependency-glob would have to resolve inside
         # the consumer's workspace, where this action's uv.lock does not
         # exist. A cold uv install of the gate is fast enough not to earn
