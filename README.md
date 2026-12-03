@@ -301,7 +301,7 @@ sec-recon-agent/
 - [docs/frontend.md](docs/frontend.md): component map, SSE wire protocol, export and share.
 - [docs/case_study.md](docs/case_study.md): the untrusted-data trust boundary, layer by layer.
 - [docs/security_findings.md](docs/security_findings.md): review findings and open scanner alerts, with dispositions.
-- Mappings: [OWASP LLM Top 10](docs/owasp_llm_top10.md), [MITRE ATLAS](docs/mitre_atlas.md), [ISO/IEC 42001](docs/iso_42001.md), [MCP self-audit](docs/mcp_self_audit.md).
+- Mappings: [OWASP LLM Top 10](docs/owasp_llm_top10.md), [MITRE ATLAS](docs/mitre_atlas.md), [ISO/IEC 42001](docs/iso_42001.md), [EU AI Act position](docs/eu_ai_act.md), [MCP self-audit](docs/mcp_self_audit.md).
 - [SCORECARD.md](SCORECARD.md), [examples/triage_walkthrough.md](examples/triage_walkthrough.md), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md).
 
 ## License
