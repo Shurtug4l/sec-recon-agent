@@ -434,8 +434,9 @@ def _evaluate_policy(
 ) -> GatePolicy:
     # Everything the gate could not see: components it never scanned (any
     # skip reason), source entries the parser dropped, components whose
-    # advisory list OSV returned longer than the lookup keeps, and findings
-    # whose enrichment errored.
+    # advisory list is incomplete (longer than the lookup keeps, paged, or
+    # holding an advisory the lookup dropped for an unusable id), and
+    # findings whose enrichment errored.
     coverage_gaps = (
         len(skipped)
         + rejected
@@ -639,8 +640,9 @@ async def run_gate(
         ),
         basis=SsvcBasis.EVIDENCE,
     )
-    # osv_lookup keeps the first advisories of a long list: what it cut off
-    # for a component was never judged.
+    # osv_lookup keeps the first advisories of a long list, reads one page,
+    # and drops an advisory whose id is not a usable identifier: what it left
+    # out for a component was never judged.
     advisories_truncated = sum(1 for _, result in scanned if result.truncated)
     policy = _evaluate_policy(
         findings, skipped, rejected, advisories_truncated, fail_on=fail_on, strict=strict

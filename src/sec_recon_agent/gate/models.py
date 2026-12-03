@@ -125,8 +125,9 @@ class GatePolicy(BaseModel):
     `triggered` lists the advisory ids whose SSVC decision met or exceeded
     the `fail_on` threshold. `coverage_gaps` counts everything the gate could
     not see: every skipped component (any reason), every rejected source
-    entry, every component whose advisory list was truncated, and every
-    finding with an ERROR feed. Under `strict` any gap fails the gate even
+    entry, every component whose advisory list is incomplete (see
+    `GateReport.advisories_truncated_count`), and every finding with an
+    ERROR feed. Under `strict` any gap fails the gate even
     with zero triggered findings (a gate that cannot see is not a passing
     gate).
     """
@@ -156,8 +157,10 @@ class GateReport(BaseModel):
     CONTAINER package, an SPDX APPLICATION package without a version, one
     of several described SPDX packages without a version. They
     are outside `components_total`, are not gaps, and are never looked up.
-    `advisories_truncated_count` counts scanned components for which OSV
-    holds more advisories than the lookup returned; each is a gap.
+    `advisories_truncated_count` counts scanned components whose advisory
+    list is incomplete: OSV sent more advisories than the lookup keeps,
+    paged its answer, or sent an advisory the lookup dropped because its id
+    is not a usable identifier. Each is a gap.
     """
 
     schema_version: int = 1

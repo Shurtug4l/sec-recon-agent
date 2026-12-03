@@ -1,6 +1,6 @@
 # Evaluation and red team
 
-How the agent is measured: the golden-set eval, the retrieval mode, the prompt-injection battery, and the scorecard that ties them together. Summary and rationale in the [README](../README.md#eval-red-team-scorecard); metric definitions live in `src/sec_recon_agent/eval/metrics.py` and are unit-tested in isolation.
+How the agent is measured: the golden-set eval, the retrieval mode, the prompt-injection battery, and the scorecard that ties them together. Summary and rationale in the [README](../README.md#evaluation-and-red-team); metric definitions live in `src/sec_recon_agent/eval/metrics.py` and are unit-tested in isolation.
 
 Both suites are deliberately not in CI: they require a live stack (`make up`) and bill the LLM provider. Run them on demand before merging changes to the system prompt or the model.
 

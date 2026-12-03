@@ -1,6 +1,6 @@
 # Running and deployment
 
-Operator reference: the no-Docker development path, API authentication and rate limiting, MCP transport auth, and the observability endpoints. The default Docker path is in the [README quick start](../README.md#quick-start).
+Operator reference: the no-Docker development path, API authentication and rate limiting, MCP transport auth, the SBOM gate contract, and the observability endpoints. The default Docker path is in the [README](../README.md#run-the-triage-agent).
 
 ## Without Docker (for development)
 
@@ -242,9 +242,17 @@ The last two rules have one exemption: a node that carries a usable purl in an e
 
 **OSV failures.** A lookup that fails while others answer is a gap (`osv_error`). The gate does not wait for a whole large SBOM to fail before calling an outage: after 20 lookups in a row, in completion order, fail for availability reasons (a transport error, a timeout, a 5xx or a 429), it cancels the lookups in flight, starts no more and exits `2`. That takes about ten seconds on a refused connection or a 5xx, and up to about three minutes when OSV does not answer at all (15 s timeout, 3 attempts per lookup). A 4xx other than 429, or a malformed answer, is treated as a per-package failure and resets the count. When every lookup fails, the gate exits `2` as well: as an OSV outage (`OSV unreachable, refusing to gate blind: ...`) if at least one failure was an availability failure, otherwise with `OSV refused every lookup (last: <the last error>); nothing could be scanned; ...`, since OSV answered and refused each query. The error text in that line comes from the network, so it is collapsed to one line and capped at 500 characters.
 
-**Coverage gaps.** A gap is anything the gate did not see: a component it could not scan (`no_version`, `no_ecosystem`, `unsupported_ecosystem`, `no_package_identity`, or `osv_error`), a source entry the parser rejected, a component for which OSV returned more advisories than the lookup keeps (more than 100, or an answer that continues on another page), or a finding whose EPSS or exploit feed errored. Skipped components are listed in the report's `skipped` section with a reason, rejected entries are counted in `rejected_count`, truncated advisory lists in `advisories_truncated_count`, and the total is `policy.coverage_gaps`. Without `--strict` gaps do not change the exit code, but the summary line on stderr names them (`skipped: no_version=2, osv_error=1; rejected: 3; advisories truncated: 1; coverage gaps: 7`). With `--strict` any gap exits `1`.
+**Coverage gaps.** A gap is anything the gate did not see: a component it could not scan (`no_version`, `no_ecosystem`, `unsupported_ecosystem`, `no_package_identity`, or `osv_error`), a source entry the parser rejected, a component whose advisory list is incomplete (OSV returned more than the 100 advisories the lookup keeps, its answer continues on another page, or it sent an advisory the lookup dropped because its id is not a usable identifier), or a finding whose EPSS or exploit feed errored. Skipped components are listed in the report's `skipped` section with a reason, rejected entries are counted in `rejected_count`, truncated advisory lists in `advisories_truncated_count`, and the total is `policy.coverage_gaps`. Without `--strict` gaps do not change the exit code, but the summary line on stderr names them (`skipped: no_version=2, osv_error=1; rejected: 3; advisories truncated: 1; coverage gaps: 7`). With `--strict` any gap exits `1`.
 
 **requirements.txt.** Only a `name==version` pin carries a version. Any other specifier (`>=`, `<`, `~=`, `!=`, a range, a wildcard) yields the component without one, so the gate skips it as `no_version` instead of querying a bound the line may even exclude. `--hash=sha256:...` and `--hash sha256:...` options are accepted on the same line or on backslash-continued lines. Lines that add no dependency are ignored: index and binary options (`-i` / `--index-url`, `--extra-index-url`, `--trusted-host`, `-f` / `--find-links`, `--no-binary`, `--only-binary`, `--prefer-binary`, `--require-hashes`, `--pre`, `--no-index`, `--use-feature`), and constraints files (`-c` / `--constraint`). Every option on the line has to be one of those: `--pre -r extra.txt` still includes a file and is not ignored. Lines that may hide dependencies are counted in `rejected_count`: `-r` / `--requirement` (the gate does not read included files), `-e` / `--editable` with any target, URLs and paths. That includes `-e .`: installing the project brings in the dependencies its own metadata declares, and they are not on that line. `uv export` writes `-e .` by default, so export with `uv export --no-emit-project` to avoid the gap; in a uv workspace use `--no-emit-workspace`, which leaves out every workspace member, the root project included. Scan a fully resolved export: `uv export --no-emit-project`, `pip-compile` or `pip freeze`. A file with no requirement line at all (comments and options only) is not read as "no dependencies": it exits `2`.
+
+**Upgrading from v0.1.5.** v0.1.6 is a security release for the gate and its action; the report format is unchanged. What a consumer will notice:
+
+- An omitted `github-token` now reads as no token. Exploit coverage on a finding is `degraded` (ExploitDB only) where v0.1.5 reported `error`, so `policy.coverage_gaps` drops by one per finding and `--strict` no longer fails on that alone. A verdict can also rise: the errored lookup hid public-exploit evidence.
+- The gate reads no `.env` and keeps its feed caches outside the directory it runs in (see "Configuration and caches" below). A `CHROMA_PERSIST_DIR` that is relative, or that points inside `GITHUB_WORKSPACE`, exits `2`.
+- The action ignores uv configuration files, the user-level and system-level ones on the runner included. If the runner reaches packages only through an index configured there, set `UV_DEFAULT_INDEX` on the step that uses the action.
+- The action can be used twice in one job.
+- A whitespace-only `MCP_AUTH_TOKEN` stops every entry point at startup, the gate included (exit `2`). Leave it empty or unset.
 
 **Upgrading from v0.1.4.** The report keeps `schema_version: 1` and every existing field, but a consumer will notice these changes:
 
@@ -264,15 +272,21 @@ The last two rules have one exemption: a node that carries a usable purl in an e
 - `components_total` is the real deduplicated count, nested components included, no longer capped at 500, and excludes the nodes counted in `non_package_count`.
 - The action reports as `2` an exit `0` or `1` that left no report file and any exit code other than `0`, `1` or `2`. It passes the SBOM path after `--`, so a path spelled like an option is read as a path. Its `strict` input is read case-insensitively, and a value that is neither `true` nor `false` stops the step with exit `2`.
 
-Feed posture: the CISA KEV catalog and the ExploitDB index are downloaded once and cached on disk; EPSS is queried per unique CVE with bounded concurrency; the GitHub exploit-search arm runs only when `GITHUB_TOKEN` is set (findings are marked `degraded` otherwise, never silently downgraded) and is skipped entirely for CVEs already on KEV, whose decision is already Act. GHSA / PYSEC records aliasing the same CVE fold into one finding with the sibling ids preserved in `aliases`.
+Feed posture: the CISA KEV catalog and the ExploitDB index are downloaded once and cached on disk (24 hours and 7 days; where is below); EPSS is queried per unique CVE with bounded concurrency; the GitHub exploit-search arm runs only when `GITHUB_TOKEN` is set in the process environment (findings are marked `degraded` otherwise, never silently downgraded) and is skipped entirely for CVEs already on KEV, whose decision is already Act. GHSA / PYSEC records aliasing the same CVE fold into one finding with the sibling ids preserved in `aliases`.
+
+**Configuration and caches.** The gate is started inside the repository it scans, so the `sec-recon-gate` process takes nothing from the current directory except the SBOM path it is given. (That sentence is about the CLI process; what the action's other steps read is under [As a GitHub Action](#as-a-github-action).) It reads no `.env`: `GITHUB_TOKEN` and `CHROMA_PERSIST_DIR` reach it through the process environment only (the shell, or `env:` in a workflow). A `GITHUB_TOKEN` that lives only in the project's `.env` does not reach the gate: export it. The KEV catalog and the ExploitDB index are cached per user, in `$XDG_CACHE_HOME/sec-recon-agent/` when `XDG_CACHE_HOME` is an absolute path and in `~/.cache/sec-recon-agent/` otherwise. `CHROMA_PERSIST_DIR` in the environment overrides that location: the caches go in its parent directory, the rule the triage stack follows, and a blank value counts as unset.
+
+A cache file is trusted on its age alone, so the cache directory has to be one the scanned repository cannot fill. The gate exits `2`, with one line naming the directory, when it is not an absolute path (a relative value, or a `~/...` written in a YAML `env:`, where nothing expands the tilde and the result is a directory named `~` in the checkout) or when it lies under `GITHUB_WORKSPACE`. Outside GitHub Actions (a local run, or another CI system such as GitLab, whose cache covers only paths inside the project directory) there is no `GITHUB_WORKSPACE` to compare against: an absolute path inside the project being scanned is accepted and trusted, so do not point `CHROMA_PERSIST_DIR` there. The per-user default follows `HOME` and `XDG_CACHE_HOME`: when either is set to a directory inside the checkout, the cache is inside the checkout too. The per-user default is shared by every job that runs as the same user. On a persistent self-hosted runner another job can leave a cache there, so set `CHROMA_PERSIST_DIR` to a directory created for the job. The directory has to be writable: a run that cannot store the KEV catalog exits `2`.
+
+Through v0.1.5 the gate loaded `.env` from the current directory and cached under `./data/`, so a pull request could commit `data/cisa_kev_catalog.json` with a CVE removed and take the KEV signal away from its own gate run; the finding is written up in [security_findings.md](security_findings.md), and what to do on v0.1.5 is under [As a GitHub Action](#as-a-github-action). The MCP server and the agent API are unchanged: they read `.env` and keep the index and the caches under `./data`.
 
 The full `GateReport` JSON (findings, per-feed coverage, skipped components, aggregate SSVC, policy) goes to stdout or `--report`; `--sarif` and `--openvex` render through the same renderers as `sec-recon-export`, with every VEX statement bound to the affected component's own purl (synthesized only for PyPI components from requirements.txt, where the mapping is mechanical; other identity-less findings are excluded and reported, never guessed).
 
 ### As a GitHub Action
 
-The gate ships as a composite action at the repository root; the action ref is the package source and its `uv.lock` is the dependency source (installed with `--require-hashes`), so pinning the action pins the gate and its whole dependency tree:
+The gate ships as a composite action at the repository root; the action ref is the package source and its `uv.lock` is the dependency source (installed with `--require-hashes`), so pinning the action pins the gate's code and every runtime dependency. The build backend comes from the same lock: the `build` dependency group pins hatchling, the action installs it with `--require-hashes` and builds the package with `--no-build-isolation --offline`, so nothing is resolved at install time; the backend stays in the gate's venv, never imported by the gate. Releases through v0.1.5 fetched the backend from PyPI with no hash on every run.
 
-Use `v0.1.2` or later. `v0.1.1` and `v0.1.0` installed their dependencies unlocked and no longer start: the resolver now picks mcp 2.x, where `FastMCP` does not exist.
+Use `v0.1.6` or later: it fixes the three issues described on this page that let the scanned repository steer the gate. `v0.1.1` and `v0.1.0` installed their dependencies unlocked and no longer start: the resolver now picks mcp 2.x, where `FastMCP` does not exist.
 
 ```yaml
 permissions:
@@ -283,7 +297,7 @@ steps:
   - uses: actions/checkout@v7
   - uses: anchore/sbom-action@v0.24.0
     with: { path: ., format: cyclonedx-json, output-file: sbom.cdx.json, upload-artifact: false }
-  - uses: Shurtug4l/sec-recon-agent@v0.1.5
+  - uses: Shurtug4l/sec-recon-agent@v0.1.6
     with:
       sbom-path: sbom.cdx.json
       fail-on: act # act | attend | track-star | never
@@ -292,16 +306,39 @@ steps:
 
 Inputs mirror the CLI (`strict`, `artifact-uri`, `upload-sarif`, `sarif-category`, `python-version`); outputs expose `verdict`, `exit-code`, and the three document paths. The SARIF upload happens before the verdict is enforced, so alerts reach the Security tab even when the gate fails the job. This repository dogfoods the action in `.github/workflows/ci-sbom-gate.yml` (self-scan on dependency changes + weekly cron, artifact attestations on non-PR runs, verifiable with `gh attestation verify`).
 
+**What the action takes from the workspace.** The workspace is the consumer's checkout: the repository under scan, pull request included. From v0.1.6 the action takes from it the SBOM at `sbom-path` and nothing that configures the gate or its installation. Step by step:
+
+- Setup and installation do not run in the workspace. The setup action looks for `uv.toml` and `pyproject.toml` in its working directory, and so does uv; both steps are given the action's own directory (`github.action_path`) instead. The setup step also installs an exact uv version, not a `required-version` read from a file. The install step runs uv with `UV_NO_CONFIG=1` and `UV_NO_CACHE=1`, every interpreter and path on the command line and the venv created with `--no-project`: no configuration file is read from any directory, and a cache directory exported earlier in the job is not used. When the action is called from its own repository (`uses: ./`, as this repository's self-scan does), the action's directory and the workspace are the same directory.
+- The gate step runs in the workspace, because `sbom-path` is relative to it, and reads the SBOM and nothing else there. It starts the gate as `python -I -m sec_recon_agent.gate.cli` with the venv's interpreter: isolated mode ignores `PYTHONPATH` and every other `PYTHON*` variable and keeps the current directory off `sys.path`, so a job-level `PYTHONPATH` that points at the workspace does not let a committed `sitecustomize.py` run in the gate. The install step empties `PYTHONPATH` for the same reason. It creates its cache directory for that invocation with `mktemp -d` under `$RUNNER_TEMP` and sets `CHROMA_PERSIST_DIR` itself, overriding one set on the calling step. The gate under the action therefore reads only a cache it downloaded in that step, at the cost of one KEV and one ExploitDB download per invocation.
+- The SARIF upload step is `github/codeql-action/upload-sarif`: it reads the checkout's git metadata to name the commit the alerts belong to. That is the upload action's own behaviour and does not reach the verdict.
+
+One route is left to the job's environment: `PATH`. The steps find `uv`, `mktemp` and the other commands they run through it, and the action does not rewrite it, so a `$GITHUB_PATH` entry or a `PATH` that points into the checkout (`bin/`, `node_modules/.bin`) runs a committed file in the action's steps. Keep such entries out of the job that gates.
+
+Two consequences for consumers. `UV_NO_CONFIG` also turns off user-level and system-level uv configuration on the runner: if the runner reaches packages only through an index or mirror configured there, set `UV_DEFAULT_INDEX` in the `env:` of the step that uses the action. And pull requests you do not trust need ephemeral runners. The runner empties `$RUNNER_TEMP` at the start and end of each job (except files its user cannot delete), so the gate's venv and caches start clean; what a persistent runner keeps between jobs is executable (the tool cache holding the uv binary, uv-managed interpreters, the runner user's home), and the action cannot vouch for it after a job that ran someone else's code.
+
+**On v0.1.5 and earlier.** Two things committed to the scanned repository steer those releases: the feed caches and `.env` described above, and uv configuration. The install step runs uv in the workspace, where a committed `uv.toml` or `[tool.uv]` table chooses the package index; the build backend is fetched from that index with no hash and runs in the gate's environment, with the `github-token` input of the step that follows. How much that is worth depends on the trigger. On a `pull_request` run from a fork the token is read-only and the job has no secrets. On a pull request from a branch of the same repository, or under `pull_request_target`, the code runs with what the job has: the token's permissions, the checkout's persisted credential and, when granted, OIDC. Both are fixed in v0.1.6. Until you move to it, set two variables on the step that uses the action:
+
+```yaml
+  - uses: Shurtug4l/sec-recon-agent@v0.1.5
+    env:
+      CHROMA_PERSIST_DIR: ${{ runner.temp }}/sec-recon-gate-cache/cve_index
+      UV_NO_CONFIG: "1"
+    with:
+      sbom-path: sbom.cdx.json
+```
+
+The process environment outranks `.env` and v0.1.5 does not set `CHROMA_PERSIST_DIR` itself, so both caches move out of the checkout and a value in a committed `.env` loses. That line covers the caches only, not the install step. `UV_NO_CONFIG` is for the install step: the calling step's environment reaches the action's steps, and with it uv does not read the committed `uv.toml` or `[tool.uv]`, which is what chose the index. This workaround has not been tested on a runner. It leaves one thing open: v0.1.5's setup step still takes `required-version` from the checkout, so the pull request still picks the uv release that runs the install. Where the gate runs on pull requests from people you do not trust, move to the fixed release.
+
 ## Prebuilt images (GHCR)
 
 Tagged releases (`v*`) publish both images to GHCR, multi-arch (amd64 + arm64), with BuildKit supply-chain attestations (SLSA provenance `mode=max` + SBOM) attached to the image index:
 
 ```bash
-docker pull ghcr.io/shurtug4l/sec-recon-agent:0.1.0
-docker pull ghcr.io/shurtug4l/sec-recon-frontend:0.1.0
+docker pull ghcr.io/shurtug4l/sec-recon-agent:0.1.6
+docker pull ghcr.io/shurtug4l/sec-recon-frontend:0.1.6
 
 # inspect the published attestations
-docker buildx imagetools inspect ghcr.io/shurtug4l/sec-recon-agent:0.1.0
+docker buildx imagetools inspect ghcr.io/shurtug4l/sec-recon-agent:0.1.6
 ```
 
 `latest` tracks the newest semver tag. To run the stack from the registry instead of a local build, override the two `image:` values in `docker-compose.yml` (the compose file builds locally by design; the registry is the sharing channel, not the dev loop). An Anthropic API key and a seeded ChromaDB volume are still required - see the sections above.

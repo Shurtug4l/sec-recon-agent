@@ -128,6 +128,17 @@ def test_truncates_above_limit() -> None:
     assert result.component_count == 500
 
 
+def test_duplicates_over_the_cap_are_not_a_truncation() -> None:
+    # `truncated` reports a cut, not the raw size: 600 entries that
+    # deduplicate to 480 all fit under the cap, so nothing was dropped.
+    distinct = [{"name": f"pkg-{i}", "version": "1.0"} for i in range(480)]
+    payload = {"bomFormat": "CycloneDX", "components": distinct + distinct[:120]}
+    result = sbom_ingest(json.dumps(payload))
+
+    assert result.truncated is False
+    assert result.component_count == 480
+
+
 def test_parse_sbom_is_uncapped_and_the_tool_keeps_its_cap() -> None:
     # The 500 cap protects the agent's context and belongs to the MCP tool;
     # the gate reads through parse_sbom and applies its own.
