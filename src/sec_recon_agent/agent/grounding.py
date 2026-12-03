@@ -6,10 +6,18 @@ ids) against the tool returns captured from the run's message history, and
 produces a GroundingAssessment the API stamps onto the report (same
 server-side authority pattern as agent/ssvc.py).
 
-Claim policy, designed to never accuse falsely:
+Claim policy, designed not to accuse falsely on signal fields; identity is
+the one claim that fails toward caution:
 - Only positive / non-default claims can be UNBACKED. A CVE left at
   `in_kev_catalog=False` with no kev_check call is the honest default, not a
   fabrication; `in_kev_catalog=True` with no supporting kev_check return is.
+- Listing a CVE claims it exists, and only a return that proves it backs the
+  claim: an NVD record that is not Rejected (cve_lookup, patch_lookup), an
+  OSV id or alias, a search candidate, a KEV entry, an EPSS score. An id a
+  tool was merely asked about, or one sitting in raw SBOM, Nmap or query
+  text, is not backed. So a real CVE none of those returns covered (NVD
+  down, not in KEV, no EPSS score yet) reads UNBACKED: exports assert on
+  this claim, and a wrong `affected` costs more than a withheld one.
 - MISMATCH fires in both directions once evidence exists: downplaying a
   tool-confirmed signal contradicts the trajectory just as much as inflating.
 - Leaving a CVE out is a claim too, once the tools flagged it Attend or higher
@@ -185,9 +193,13 @@ def verify_grounding(
 def _check_cve(collector: _Collector, evidence: Evidence, cve: CVEReference) -> None:
     cve_id = cve.cve_id.upper()
 
-    # Identity first: a CVE id no tool was asked about and no tool returned is
-    # the strongest fabrication signal. One finding, no per-field pile-on.
-    if cve_id not in evidence.mentioned_cve_ids:
+    # Identity first, and only a return that proves the CVE exists backs it:
+    # kev_check and epss_score answer for any id, so being asked about one is
+    # not proof. Exports assert `affected` on this claim.
+    if cve_id in evidence.proven_cve_ids:
+        collector.record(cve_id, "cve_id", GroundingClaimStatus.SUPPORTED)
+    else:
+        asked = cve_id in evidence.mentioned_cve_ids
         status = GroundingClaimStatus.UNBACKED
         for unparsed in evidence.unparsed.values():
             if any(mentions_cve(inv, cve_id) for inv in unparsed):
@@ -197,10 +209,13 @@ def _check_cve(collector: _Collector, evidence: Evidence, cve: CVEReference) -> 
             cve_id,
             "cve_id",
             status,
-            "not present in any tool call or structured tool return",
+            "no tool return proves this CVE exists"
+            if asked
+            else "no tool was asked about this id and no structured tool return names it",
         )
-        return
-    collector.record(cve_id, "cve_id", GroundingClaimStatus.SUPPORTED)
+        if not asked:
+            # The strongest fabrication signal. One finding, no per-field pile-on.
+            return
 
     _check_cvss(collector, evidence, cve_id, cve.cvss_v3_score)
     _check_exploit_signal(collector, evidence, cve_id, cve.exploits_public)

@@ -52,6 +52,7 @@ from sec_recon_agent.mcp_server.models import (
     SbomComponent,
     SbomComponentList,
 )
+from sec_recon_agent.mcp_server.security import whole_identifier
 from sec_recon_agent.observability import get_tracer
 
 log = structlog.get_logger()
@@ -189,18 +190,6 @@ def _ecosystem_from_purl(purl: str | None) -> str | None:
     return _PURL_TYPE_TO_OSV.get(purl_type, purl_type)
 
 
-def _identifier(value: Any, pattern: re.Pattern[str], max_chars: int) -> str | None:
-    """Return the stripped value when the whole of it matches `pattern`
-    within `max_chars`, else None. Never truncates: a cut identifier names a
-    different package."""
-    if not isinstance(value, str):
-        return None
-    stripped = value.strip()
-    if not stripped or len(stripped) > max_chars or not pattern.fullmatch(stripped):
-        return None
-    return stripped
-
-
 def _purl_core(purl: Any) -> Any:
     """The purl without its `?qualifiers` and `#subpath`.
 
@@ -215,7 +204,7 @@ def _purl_core(purl: Any) -> Any:
 
 def _usable_purl(purl: Any) -> str | None:
     """The validated purl core, or None when it is not a usable purl."""
-    valid_purl = _identifier(_purl_core(purl), _PURL_RE, SBOM_PURL_CHARS)
+    valid_purl = whole_identifier(_purl_core(purl), _PURL_RE, SBOM_PURL_CHARS)
     if valid_purl is not None and _PURL_FOREIGN_ESCAPE.search(valid_purl):
         return None
     return valid_purl
@@ -226,13 +215,13 @@ def _component(
 ) -> SbomComponent | None:
     """Build a component from raw fields, or None when the name is not a
     valid package identifier. A bad version or purl degrades to None."""
-    valid_name = _identifier(name, _NAME_RE, SBOM_NAME_CHARS)
+    valid_name = whole_identifier(name, _NAME_RE, SBOM_NAME_CHARS)
     if valid_name is None:
         return None
     valid_purl = _usable_purl(purl)
     return SbomComponent(
         name=valid_name,
-        version=_identifier(version, _VERSION_RE, SBOM_VERSION_CHARS),
+        version=whole_identifier(version, _VERSION_RE, SBOM_VERSION_CHARS),
         ecosystem=ecosystem if ecosystem is not None else _ecosystem_from_purl(valid_purl),
         purl=valid_purl,
     )

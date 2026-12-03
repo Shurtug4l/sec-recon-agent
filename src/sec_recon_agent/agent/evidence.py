@@ -33,8 +33,10 @@ from sec_recon_agent.mcp_server.models import (
     CVECandidate,
     CVEDetail,
     EpssScore,
+    EpssStatus,
     ExploitCheck,
     KevCheck,
+    NvdVulnStatus,
     OsvScanResult,
     PatchAvailability,
 )
@@ -64,7 +66,15 @@ class Evidence:
     epss: dict[str, list[EpssScore]] = field(default_factory=dict)
     exploits: dict[str, list[ExploitCheck]] = field(default_factory=dict)
     attack_ids: set[str] = field(default_factory=set)
+    # Two different facts. Mentioned: a tool was asked about the id or a typed
+    # return names it. Proven: a return shows the CVE exists (an NVD record
+    # from cve_lookup or patch_lookup, an OSV id or alias, a search candidate,
+    # a KEV entry, an EPSS score). kev_check and epss_score also succeed with
+    # no entry, and exploit_check answers for any id: those mention without
+    # proving. So does an NVD record marked Rejected: NVD keeps answering for
+    # a withdrawn id.
     mentioned_cve_ids: set[str] = field(default_factory=set)
+    proven_cve_ids: set[str] = field(default_factory=set)
     unparsed: dict[str, list["ToolInvocation"]] = field(default_factory=dict)
 
 
@@ -77,8 +87,23 @@ def scan_cve_ids(value: object) -> set[str]:
     return {match.upper() for match in _CVE_ID_RE.findall(text)}
 
 
+def _whole_cve_ids(*values: object) -> set[str]:
+    """The values that are one CVE id from end to end, normalized. A list, a
+    nested value or a longer string holding an id is not one."""
+    return {
+        value.upper() for value in values if isinstance(value, str) and _CVE_ID_RE.fullmatch(value)
+    }
+
+
+def _queried_cve_ids(invocation: "ToolInvocation") -> set[str]:
+    """The id in the CVE-typed argument. Free-text arguments (raw SBOM or
+    Nmap text, a search query) carry attacker-reachable prose, never an id
+    the tool was asked about."""
+    return _whole_cve_ids(invocation.args.get("cve_id"))
+
+
 def mentions_cve(invocation: "ToolInvocation", cve_id: str) -> bool:
-    return cve_id in scan_cve_ids(invocation.args) or cve_id in scan_cve_ids(
+    return cve_id in _queried_cve_ids(invocation) or cve_id in scan_cve_ids(
         invocation.content,
     )
 
@@ -89,9 +114,9 @@ def build_evidence(invocations: Sequence["ToolInvocation"]) -> Evidence:
     for invocation in invocations:
         if invocation.outcome != "success" or invocation.tool_name not in _EVIDENCE_TOOLS:
             continue
-        # Tool args are model-authored structured data: a queried CVE id
-        # counts as a mention even when the tool's answer was empty.
-        evidence.mentioned_cve_ids |= scan_cve_ids(invocation.args)
+        # A queried CVE id counts as a mention even when the tool's answer
+        # was empty or unreadable.
+        evidence.mentioned_cve_ids |= _queried_cve_ids(invocation)
         try:
             _index_content(evidence, invocation)
         except (ValidationError, TypeError, ValueError):
@@ -103,34 +128,45 @@ def _index_content(evidence: Evidence, invocation: "ToolInvocation") -> None:
     """Parse one successful return into the typed index. Raises on mismatch."""
     content = invocation.content
     tool = invocation.tool_name
+    proven: set[str] = set()
     if tool == "cve_lookup":
         detail = CVEDetail.model_validate(content)
         evidence.cve_details.setdefault(detail.cve_id.upper(), []).append(detail)
         evidence.mentioned_cve_ids.add(detail.cve_id.upper())
+        if detail.vuln_status is not NvdVulnStatus.REJECTED:
+            proven.add(detail.cve_id.upper())
     elif tool == "kev_check":
         kev = KevCheck.model_validate(content)
         evidence.kev.setdefault(kev.cve_id.upper(), []).append(kev)
         evidence.mentioned_cve_ids.add(kev.cve_id.upper())
+        if kev.in_catalog:
+            proven.add(kev.cve_id.upper())
     elif tool == "epss_score":
         epss = EpssScore.model_validate(content)
         evidence.epss.setdefault(epss.cve_id.upper(), []).append(epss)
         evidence.mentioned_cve_ids.add(epss.cve_id.upper())
+        if epss.status is EpssStatus.FOUND:
+            proven.add(epss.cve_id.upper())
     elif tool == "exploit_check":
         exploit = ExploitCheck.model_validate(content)
         evidence.exploits.setdefault(exploit.cve_id.upper(), []).append(exploit)
         evidence.mentioned_cve_ids.add(exploit.cve_id.upper())
     elif tool == "patch_lookup":
+        # The tool raises CveNotFoundError when NVD has no record for the id.
         patch = PatchAvailability.model_validate(content)
         evidence.mentioned_cve_ids.add(patch.cve_id.upper())
+        if patch.vuln_status is not NvdVulnStatus.REJECTED:
+            proven.add(patch.cve_id.upper())
     elif tool == "osv_lookup":
         osv = OsvScanResult.model_validate(content)
         for vuln in osv.vulnerabilities:
-            evidence.mentioned_cve_ids |= scan_cve_ids(vuln.id)
-            evidence.mentioned_cve_ids |= scan_cve_ids(vuln.aliases)
+            proven |= _whole_cve_ids(vuln.id, *vuln.aliases)
     elif tool == "attack_mapping":
         techniques = _LIST_ATTACK.validate_python(content)
         evidence.attack_ids |= {technique.id for technique in techniques}
     elif tool == "cve_semantic_search":
         candidates = _LIST_CANDIDATES.validate_python(content)
-        evidence.mentioned_cve_ids |= {c.cve_id.upper() for c in candidates}
+        proven |= {c.cve_id.upper() for c in candidates}
     # nmap_parse_xml / sbom_ingest carry no report-claim evidence: skip.
+    evidence.proven_cve_ids |= proven
+    evidence.mentioned_cve_ids |= proven

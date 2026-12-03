@@ -33,6 +33,10 @@ GroundingLabel = Literal["verified", "flagged", "unverified"]
 _FLAGGING = frozenset({GroundingClaimStatus.UNBACKED, GroundingClaimStatus.MISMATCH})
 # Fields named in one note; the counts in the report stay complete.
 _NOTE_FIELDS = 5
+_CAPPED_NOTE = (
+    "Identity verified; the grounding findings were truncated, "
+    "so a signal flag on this CVE may be missing."
+)
 
 
 @dataclass(frozen=True)
@@ -74,16 +78,24 @@ class VulnRecord:
 class CveGrounding:
     """How far the grounding stamp backs one CVE of the report.
 
-    `label` is `verified` when the stamp ran and flagged none of the CVE's
-    claims, `flagged` when it found one unbacked or contradicted by a tool
-    return, `unverified` when nothing checked it: no stamp, a stamp that
-    could not run, an id that surfaced only in unparseable tool output, or a
-    suspect stamp whose findings hit their cap, where this CVE's finding may
-    be the one cut off. `note` is None only for
-    `verified`.
+    `label` is `verified` when the stamp ran, backs the CVE's identity and
+    lists no flag on its claims, `flagged` when it found one unbacked or
+    contradicted by a tool return, `unverified` when nothing checked it: no
+    stamp, a stamp that could not run, an id that surfaced only in unparseable
+    tool output, or a stamp of any status whose findings hit their cap and
+    either list none of this CVE's, where its finding may be the one cut off,
+    or cannot be told apart from another id's (an id of
+    `GROUNDING_SUBJECT_MAX` characters or more can share its cut subject).
+
+    `note` is None for `verified` on a stamp that lists every finding. On a
+    capped stamp `verified` covers the identity and the listed findings only,
+    and its note says a signal flag on this CVE may be missing.
 
     `asserted` is what OpenVEX may say: `affected` needs the CVE's identity
-    backed. A flag on a signal field (KEV, EPSS, CVSS, exploit, ransomware)
+    backed, so any finding on its `cve_id` withholds it, an unverifiable one
+    included and whatever the other findings say. Identity means the CVE
+    exists, not that it applies to the product the statement names: that
+    binding is the report's. A flag on a signal field (KEV, EPSS, CVSS, exploit, ransomware)
     leaves it asserted with the note attached, because the statement carries
     none of those fields, and stripping it would let injected tool text that
     provokes one wrong field weaken a real CVE's statement.
@@ -105,39 +117,57 @@ def cve_grounding(report: TriageReport, cve_id: str) -> CveGrounding:
         return CveGrounding(
             "unverified", "Not verified: grounding could not run on this report.", False
         )
+    # An id as long as the subject cap, or longer, can share its subject with
+    # another id of the report, so the listed findings may be the other's. On
+    # a capped stamp, where this id's own cve_id finding may be the one cut,
+    # nothing tells the two apart: nothing listed is read as this id's, flags
+    # included. Shorter ids are their own subject.
+    if grounding.truncated and len(cve_id) >= GROUNDING_SUBJECT_MAX:
+        return CveGrounding(
+            "unverified",
+            "Not verified: the grounding findings were truncated and an id this long"
+            " can share them with another.",
+            False,
+        )
     # The verifier cuts subjects to the cap; compare on the same prefix.
     wanted = cve_id.upper()[:GROUNDING_SUBJECT_MAX]
-    flags = [
-        claim
-        for claim in grounding.findings
-        if claim.status in _FLAGGING and claim.subject.upper() == wanted
-    ]
+    on_cve = [claim for claim in grounding.findings if claim.subject.upper() == wanted]
+    flags = [claim for claim in on_cve if claim.status in _FLAGGING]
+    # Any finding on the id itself withholds the assertion, whatever else was
+    # found: the verifier records `supported` claims in no finding.
+    on_identity = [claim for claim in on_cve if claim.field == "cve_id"]
+    # The id surfaced only in a tool return that would not parse: nothing
+    # backs it, and that content is not evidence (fenced or upstream prose).
+    unreadable = any(claim.status is GroundingClaimStatus.UNVERIFIABLE for claim in on_identity)
     if flags:
         # A report that repeats a CVE repeats its findings; name each once.
         named = list(dict.fromkeys(f"{claim.field} {claim.status.value}" for claim in flags))
         shown = ", ".join(named[:_NOTE_FIELDS])
         more = f" (+{len(named) - _NOTE_FIELDS} more)" if len(named) > _NOTE_FIELDS else ""
-        identity_flagged = any(claim.field == "cve_id" for claim in flags)
-        return CveGrounding(
-            "flagged", f"Grounding flagged this CVE: {shown}{more}.", not identity_flagged
-        )
-    # The id surfaced only in a tool return that would not parse: nothing
-    # backs it, and that content is not evidence (fenced or upstream prose).
-    if any(
-        claim.field == "cve_id"
-        and claim.status is GroundingClaimStatus.UNVERIFIABLE
-        and claim.subject.upper() == wanted
-        for claim in grounding.findings
-    ):
+        note = f"Grounding flagged this CVE: {shown}{more}."
+        if unreadable:
+            note += " Its id is not verified: grounding could not read the tool output naming it."
+        return CveGrounding("flagged", note, not on_identity)
+    if unreadable:
         return CveGrounding(
             "unverified",
             "Not verified: grounding could not read the tool output naming this CVE.",
             False,
         )
-    if grounding.status is GroundingStatus.SUSPECT and grounding.truncated:
+    # Past the cap, a CVE with nothing listed may have had its findings cut,
+    # whatever the status: a stamp full of unverifiable findings stays
+    # grounded. A CVE with a listed finding is read from it, here and in the
+    # flags branch above. That relies on the verifier's order, pinned in
+    # tests/agent/test_grounding.py: a CVE's cve_id finding is emitted before
+    # its signal findings and the cap cuts from the end, so the identity
+    # finding, had there been one, would be listed too.
+    if grounding.truncated and not on_cve:
         return CveGrounding(
             "unverified", "Not verified: the grounding findings were truncated.", False
         )
+    if grounding.truncated:
+        # Identity is backed; a signal flag of this CVE may sit past the cap.
+        return CveGrounding("verified", _CAPPED_NOTE, True)
     return CveGrounding("verified", None, True)
 
 

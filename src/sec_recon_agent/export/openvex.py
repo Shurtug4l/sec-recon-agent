@@ -20,12 +20,20 @@ with the producer's remediation text as the action_statement (the spec
 prose makes it mandatory for that status), only when its producer backs it:
 the SBOM gate matched it from the feeds, and a triage CVE has its identity
 backed by the grounding stamp (a flag on a signal field rides along in
-status_notes). Everything else is "under_investigation" with no
+status_notes, and so does the note that a stamp whose findings hit their cap
+may hide one). Everything else is "under_investigation" with no
 action_statement and the reason in status_notes: a triage CVE whose id
-grounding found unbacked, one no stamp checked, and the verdict's driving
-CVE when the report left it out. The status never derives
-from the LLM's confidence field: affectedness is not an LLM verdict in this
-codebase, and "not_affected" reachability analysis is out of scope.
+grounding found unbacked or could not read, one no stamp checked, one with
+no finding listed on a stamp whose findings hit their cap, one whose id is
+long enough to share its cut subject with another on such a stamp, and the
+verdict's driving CVE when the report left it out. The status never derives
+from the LLM's confidence field, and "not_affected" reachability analysis is
+out of scope.
+
+What is deterministic on the triage path, and what is not: the status
+follows the grounding stamp and the product comes from the caller, but which
+CVEs a report lists against that product is the model's choice. A backed
+identity proves the CVE exists, not that it applies to the product named.
 """
 
 import hashlib
